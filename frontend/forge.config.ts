@@ -293,6 +293,10 @@ const config: ForgeConfig = {
 				`owner: ${owner}`,
 				`repo: ${name}`,
 				"updaterCacheDirName: agent-orchestrator-updater",
+				// Fork build: the main process turns off every update path when this
+				// marker is present (src/main/fork-updates.ts). AO_FORK_ENABLE_UPDATES=1
+				// at build time omits it.
+				...(process.env.AO_FORK_ENABLE_UPDATES === "1" ? [] : ["forkUpdatesDisabled: true"]),
 				"",
 			].join("\n");
 			writeFileSync("app-update.yml", yml);

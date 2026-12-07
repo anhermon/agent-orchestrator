@@ -59,6 +59,7 @@ import {
 	type UpdateCheckOptions,
 } from "./main/auto-updater";
 import { REMOTE_APP_UPDATE_ACTION, runRemoteAppUpdate } from "./main/remote-app-update";
+import { forkUpdatesDisabled } from "./main/fork-updates";
 import { listFeatureBuilds, getActiveFeatureBuild } from "./main/feature-builds";
 import { clearMainSentryCache, initMainSentry, sanitizeRendererCapture, setMainSentryPlan } from "./main/sentry-main";
 import { cloudPlan } from "./shared/cloud-plan";
@@ -4714,6 +4715,7 @@ ipcMain.handle("updateSettings:get", async (): Promise<UpdateSettings> => {
 	return readUpdateSettings(path.dirname(runFile));
 });
 ipcMain.handle("updateSettings:set", async (_event, settings: UpdateSettings) => {
+	if (forkUpdatesDisabled()) return;
 	const runFile = runFilePath();
 	if (!runFile) return;
 	await setUpdateSettings(path.dirname(runFile), settings);
@@ -4761,19 +4763,25 @@ ipcMain.handle("featureBuilds:getActive", () => getActiveFeatureBuild());
 
 ipcMain.handle("updates:getStatus", (): UpdateStatus => getUpdateStatus());
 ipcMain.handle("updates:check", async (_event, options?: UpdateCheckOptions) => {
+	if (forkUpdatesDisabled()) return;
 	const runFile = runFilePath();
 	if (!runFile) return;
 	await checkForUpdatesNow(path.dirname(runFile), options);
 });
 ipcMain.handle("updates:returnHome", async (_event, requestId?: string) => {
+	if (forkUpdatesDisabled()) return;
 	const runFile = runFilePath();
 	if (!runFile) return;
 	await returnToHome(path.dirname(runFile), requestId);
 });
 ipcMain.handle("updates:download", async (_event, requestId?: string) => {
+	if (forkUpdatesDisabled()) return;
 	await downloadUpdateNow(requestId);
 });
-ipcMain.handle("updates:install", (_event, confirmedVersion?: string) => quitAndInstallUpdate(confirmedVersion));
+ipcMain.handle("updates:install", async (_event, confirmedVersion?: string) => {
+	if (forkUpdatesDisabled()) return;
+	return quitAndInstallUpdate(confirmedVersion);
+});
 // Retry after a failed macOS preparation: Squirrel can't reset a stalled staging
 // in-process, so restart AO like a manual quit-and-reopen. install-on-quit is
 // already off on the failed path, so quitting can't apply a half-prepared build.
@@ -5377,6 +5385,7 @@ app.on("second-instance", (_event, argv) => {
 // frontend/docs/desktop-release.md.
 function initAutoUpdates(): void {
 	if (!app.isPackaged) return;
+	if (forkUpdatesDisabled()) return;
 	const runFile = runFilePath();
 	if (!runFile) return;
 	const stateDir = path.dirname(runFile);
