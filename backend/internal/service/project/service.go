@@ -825,13 +825,15 @@ func scmProvider(remote string) string {
 	if strings.TrimSpace(remote) == "" {
 		return "" //nolint:nlreturn // guard clause; a leading blank line adds no clarity
 	}
-	switch remoteHost(remote) {
+	host := remoteHost(remote)
+	if domain.IsBitbucketCloudHost(host) {
+		return "bitbucket"
+	}
+	switch host {
 	case "github.com":
 		return "github"
 	case "gitlab.com":
 		return "gitlab"
-	case "bitbucket.org":
-		return "bitbucket"
 	default:
 		return "other"
 	}

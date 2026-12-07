@@ -1772,6 +1772,13 @@ func (p setupBranchPlan) manual(projectID string) string {
 // setupNewProjectBranch is the base branch a first registration saves: none
 // when the daemon resolves one from the repository's own metadata.
 func (c *commandContext) setupNewProjectBranch(ctx context.Context, path string) setupBranchPlan {
+	// A repository without a remote is not inspected here: Inspect resolves it
+	// from local state and records the choice in git config, and setup must not
+	// write to the repository (--check, --dry-run). setupBaseBranch saves the
+	// checked-out branch, the only base such a repository has.
+	if out, err := c.deps.CommandOutputInDir(ctx, path, "git", "remote"); err == nil && len(strings.Fields(string(out))) == 0 {
+		return c.setupBaseBranch(ctx, projectDetails{Path: path})
+	}
 	if found, err := gitdefault.New("git", nil).Inspect(ctx, path); err == nil && found.Branch != "" {
 		return setupBranchPlan{}
 	}

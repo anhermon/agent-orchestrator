@@ -58,9 +58,151 @@ func TestResolveFallsBackToCachedHeadWhenRemoteIsOffline(t *testing.T) {
 	}
 }
 
-func TestResolveNeverFallsBackToCurrentOrConventionalBranch(t *testing.T) {
+// isolateGitConfig hides the developer's global and system git config so a
+// local init.defaultBranch cannot change what a test resolves.
+func isolateGitConfig(t *testing.T) {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+}
+
+func TestResolveRemotelessFallsBackToCheckedOutBranchAndRecordsIt(t *testing.T) {
+	isolateGitConfig(t)
+	repo := localRepo(t, "feature/temporary")
+
+	resolution, err := New("", nil).Resolve(context.Background(), context.Background(), repo)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if resolution.Branch != "feature/temporary" || resolution.Ref != "refs/heads/feature/temporary" || resolution.Remote != "" {
+		t.Fatalf("resolution = %#v, want local feature/temporary", resolution)
+	}
+	if got := gitOutput(t, repo, "config", "--local", "--get", ManagedDefaultConfigKey); got != "feature/temporary" {
+		t.Fatalf("recorded %s = %q, want feature/temporary", ManagedDefaultConfigKey, got)
+	}
+	runGit(t, repo, "switch", "-c", "other")
+	again, err := New("", nil).Inspect(context.Background(), repo)
+	if err != nil || again.Branch != "feature/temporary" {
+		t.Fatalf("Inspect after checkout change = %#v, %v, want the recorded branch", again, err)
+	}
+}
+
+func TestResolveRemotelessOrderPrefersInitDefaultThenSingleConventionalThenCheckedOut(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T) string
+		want  string
+	}{
+		{"HEAD on feature, init.defaultBranch trunk exists", func(t *testing.T) string {
+			repo := localRepo(t, "feature")
+			runGit(t, repo, "branch", "trunk")
+			runGit(t, repo, "branch", "main")
+			runGit(t, repo, "config", "init.defaultBranch", "trunk")
+			return repo
+		}, "trunk"},
+		{"init.defaultBranch names a missing branch", func(t *testing.T) string {
+			repo := localRepo(t, "feature")
+			runGit(t, repo, "branch", "main")
+			runGit(t, repo, "config", "init.defaultBranch", "trunk")
+			return repo
+		}, "main"},
+		{"HEAD on feature, only main", func(t *testing.T) string {
+			repo := localRepo(t, "feature")
+			runGit(t, repo, "branch", "main")
+			return repo
+		}, "main"},
+		{"HEAD on feature, only master", func(t *testing.T) string {
+			repo := localRepo(t, "feature")
+			runGit(t, repo, "branch", "master")
+			return repo
+		}, "master"},
+		{"main and master, HEAD on feature falls to checked out", func(t *testing.T) string {
+			repo := localRepo(t, "feature")
+			runGit(t, repo, "branch", "main")
+			runGit(t, repo, "branch", "master")
+			return repo
+		}, "feature"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateGitConfig(t)
+			resolution, err := New("", nil).Resolve(context.Background(), context.Background(), tc.setup(t))
+			if err != nil {
+				t.Fatalf("Resolve: %v", err)
+			}
+			if resolution.Branch != tc.want {
+				t.Fatalf("branch = %q, want %q", resolution.Branch, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolveRemotelessSurvivesReadOnlyGitConfig(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("file permissions do not restrict root")
+	}
+	isolateGitConfig(t)
 	repo := localRepo(t, "main")
-	runGit(t, repo, "switch", "-c", "feature/temporary")
+	gitDir := filepath.Join(repo, ".git")
+	config := filepath.Join(gitDir, "config")
+	if err := os.Chmod(config, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(gitDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(gitDir, 0o755); _ = os.Chmod(config, 0o644) })
+
+	r := New("", nil)
+	for _, call := range []struct {
+		name string
+		fn   func() (Resolution, error)
+	}{
+		{"Inspect", func() (Resolution, error) { return r.Inspect(context.Background(), repo) }},
+		{"Resolve", func() (Resolution, error) { return r.Resolve(context.Background(), context.Background(), repo) }},
+	} {
+		resolution, err := call.fn()
+		if err != nil || resolution.Branch != "main" {
+			t.Fatalf("%s on read-only repo = %#v, %v, want main without error", call.name, resolution, err)
+		}
+	}
+}
+
+// A resolver that loses the write race must return what the winner recorded,
+// not its own choice, so every caller agrees on one default.
+func TestResolveRemotelessPrefersConcurrentlyRecordedBranch(t *testing.T) {
+	isolateGitConfig(t)
+	repo := localRepo(t, "main")
+	runGit(t, repo, "branch", "trunk")
+	var failedWrites int
+	racing := func(ctx context.Context, binary string, args ...string) ([]byte, error) {
+		if len(args) == 6 && args[2] == "config" && args[3] == "--local" && args[4] == ManagedDefaultConfigKey {
+			failedWrites++
+			// The concurrent recorder lands first with a different branch.
+			if _, err := runCommand(ctx, binary, "-C", repo, "config", "--local", ManagedDefaultConfigKey, "trunk"); err != nil {
+				return nil, err
+			}
+			return nil, errors.New("could not lock config file")
+		}
+		return runCommand(ctx, binary, args...)
+	}
+	resolution, err := New("", racing).Inspect(context.Background(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failedWrites != 1 {
+		t.Fatalf("failed writes = %d, want 1", failedWrites)
+	}
+	if resolution.Branch != "trunk" || resolution.Source != SourceAOInitialized {
+		t.Fatalf("resolution = %#v, want the recorded trunk", resolution)
+	}
+}
+
+func TestResolveRemotelessStaysUnresolvedWhenAmbiguous(t *testing.T) {
+	isolateGitConfig(t)
+	repo := localRepo(t, "main")
+	runGit(t, repo, "branch", "master")
+	runGit(t, repo, "checkout", "--detach")
 
 	_, err := New("", nil).Resolve(context.Background(), context.Background(), repo)
 	if !errors.Is(err, ErrUnresolved) {
@@ -68,6 +210,16 @@ func TestResolveNeverFallsBackToCurrentOrConventionalBranch(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "no remote or Orchestrator-recorded default") {
 		t.Fatalf("Resolve error = %v, want missing authoritative metadata detail", err)
+	}
+}
+
+func TestResolveWithRemoteNeverFallsBackToCurrentBranch(t *testing.T) {
+	repo := localRepo(t, "main")
+	runGit(t, repo, "remote", "add", "origin", filepath.Join(t.TempDir(), "missing.git"))
+
+	_, err := New("", nil).Resolve(context.Background(), context.Background(), repo)
+	if !errors.Is(err, ErrUnresolved) {
+		t.Fatalf("Resolve error = %v, want ErrUnresolved", err)
 	}
 }
 
