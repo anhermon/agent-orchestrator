@@ -826,6 +826,8 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersBotRepoSetupEnvelope":      "BotRepoSetupEnvelope",
 	"ControllersBotRepoSetupStreamEvent":   "BotRepoSetupStreamEvent",
 	// httpd/controllers — PR wire envelopes
+	"ControllersCreatePRRequest":            "CreatePRRequest",
+	"ControllersCreatePRResponse":           "CreatePRResponse",
 	"ControllersMergePRRequest":             "MergePRRequest",
 	"ControllersPRStackLayerResponse":       "PRStackLayerResponse",
 	"ControllersPRStackResponse":            "PRStackResponse",
@@ -5850,6 +5852,20 @@ func sessionOperations() []operation {
 // PRService (SCM not configured) returns 501 for both routes.
 func prOperations() []operation {
 	return []operation{
+		{
+			method: http.MethodPost, path: "/api/v1/prs", id: "createPR", tag: "prs",
+			summary: "Open a pull request from a pushed branch with the repository's SCM provider",
+			reqBody: controllers.CreatePRRequest{},
+			resps: []respUnit{
+				{http.StatusBadRequest, envelope.APIError{}},
+				{http.StatusCreated, controllers.CreatePRResponse{}},
+				{http.StatusUnauthorized, envelope.APIError{}},
+				{http.StatusForbidden, envelope.APIError{}},
+				{http.StatusNotFound, envelope.APIError{}},
+				{http.StatusUnprocessableEntity, envelope.APIError{}},
+				{http.StatusNotImplemented, envelope.APIError{}},
+			},
+		},
 		{
 			method: http.MethodPost, path: "/api/v1/prs/{id}/merge", id: "mergePR", tag: "prs",
 			summary:    "Merge a pull request (squash, merge commit, or rebase)",

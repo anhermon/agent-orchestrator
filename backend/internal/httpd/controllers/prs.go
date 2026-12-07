@@ -20,10 +20,13 @@ var prIDPattern = regexp.MustCompile(`^[1-9]\d*$`)
 // PRsController owns the /prs action routes.
 type PRsController struct {
 	Svc prsvc.ActionManager
+	// Creator opens new pull requests; nil answers 501.
+	Creator prsvc.Creator
 }
 
 // Register mounts the PR action routes on the supplied router.
 func (c *PRsController) Register(r chi.Router) {
+	r.Post("/prs", c.create)
 	r.Post("/prs/{id}/merge", c.merge)
 	r.Post("/prs/{id}/dequeue", c.dequeue)
 	r.Post("/prs/{id}/resolve-comments", c.resolveComments)

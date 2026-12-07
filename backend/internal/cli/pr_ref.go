@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
 
 // resolveSessionPRRef resolves a PR reference for a session's claim. A
@@ -72,8 +74,12 @@ func isNumericPRRef(ref string) bool {
 }
 
 // cliPRURLFromParts constructs the canonical PR/MR URL for a provider.
-// GitHub uses /pull/N; GitLab uses /-/merge_requests/N.
+// GitHub uses /pull/N; GitLab uses /-/merge_requests/N; Bitbucket Cloud uses
+// /pull-requests/N on bitbucket.org, whichever alias host the remote named.
 func cliPRURLFromParts(host, owner, repo string, number int) string {
+	if domain.IsBitbucketCloudHost(host) {
+		return fmt.Sprintf("https://%s/%s/%s/pull-requests/%d", domain.BitbucketCloudHost, owner, repo, number)
+	}
 	if isCLIGitHubHost(host) {
 		return fmt.Sprintf("https://%s/%s/%s/pull/%d", host, owner, repo, number)
 	}
@@ -90,6 +96,21 @@ func cliParsePRURL(raw string) (host, owner, name string, number int, err error)
 	}
 	host = u.Host
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+
+	// Bitbucket Cloud: /workspace/repo/pull-requests/N, also on the ssh and
+	// altssh alias hosts. The domain parser owns what a Bitbucket PR URL is and
+	// returns the host normalized to bitbucket.org.
+	if domain.IsBitbucketCloudHost(host) {
+		ref, parseErr := domain.ParseChangeRequestURL(raw)
+		if parseErr != nil || ref.Provider != "bitbucket" {
+			return "", "", "", 0, errors.New("not a Bitbucket PR URL")
+		}
+		owner, name, found := strings.Cut(ref.Repository, "/")
+		if !found {
+			return "", "", "", 0, errors.New("bad repo path")
+		}
+		return ref.Host, owner, name, ref.Number, nil
+	}
 
 	// GitHub: /owner/repo/pull/N → 4 parts, parts[2] == "pull"
 	if isCLIGitHubHost(host) && len(parts) == 4 && parts[2] == "pull" {

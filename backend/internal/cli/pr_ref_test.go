@@ -131,3 +131,87 @@ func TestNumericPRRefOnAnotherMachineNeedsTheURL(t *testing.T) {
 		t.Fatalf("err = %v, want a request for the full PR URL", err)
 	}
 }
+
+func TestCLIParsePRURLBitbucket(t *testing.T) {
+	cases := []struct {
+		name      string
+		raw       string
+		wantOwner string
+		wantRepo  string
+		wantNum   int
+		wantErr   bool
+	}{
+		{"bitbucket", "https://bitbucket.org/acme/widgets/pull-requests/52", "acme", "widgets", 52, false},
+		{"views and case", "https://Bitbucket.org/Acme/Widgets/pull-requests/52/diff", "acme", "widgets", 52, false},
+		{"ssh alias host", "https://ssh.bitbucket.org/acme/widgets/pull-requests/9", "acme", "widgets", 9, false},
+		{"altssh alias host", "https://altssh.bitbucket.org/acme/widgets/pull-requests/9", "acme", "widgets", 9, false},
+		{"not https", "http://bitbucket.org/acme/widgets/pull-requests/52", "", "", 0, true},
+		{"github path on bitbucket host", "https://bitbucket.org/acme/widgets/pull/52", "", "", 0, true},
+		{"bad number", "https://bitbucket.org/acme/widgets/pull-requests/x", "", "", 0, true},
+		{"zero", "https://bitbucket.org/acme/widgets/pull-requests/0", "", "", 0, true},
+		{"missing repo", "https://bitbucket.org/acme/pull-requests/1", "", "", 0, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			host, owner, repo, num, err := cliParsePRURL(tc.raw)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got host=%q owner=%q repo=%q num=%d", host, owner, repo, num)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if host != "bitbucket.org" || owner != tc.wantOwner || repo != tc.wantRepo || num != tc.wantNum {
+				t.Fatalf("got host=%q owner=%q repo=%q num=%d", host, owner, repo, num)
+			}
+		})
+	}
+}
+
+func TestResolvePRRefBitbucket(t *testing.T) {
+	const want = "https://bitbucket.org/acme/widgets/pull-requests/52"
+	c := &commandContext{}
+	cases := []struct {
+		name    string
+		ref     string
+		project projectDetails
+	}{
+		{"url", "https://bitbucket.org/acme/widgets/pull-requests/52", projectDetails{}},
+		{"url on ssh alias host", "https://ssh.bitbucket.org/acme/widgets/pull-requests/52", projectDetails{}},
+		{"url with a view suffix", "https://bitbucket.org/acme/widgets/pull-requests/52/overview", projectDetails{}},
+		{"number, https origin", "52", projectDetails{Repo: "https://bitbucket.org/acme/widgets.git"}},
+		{"number, hash form", "#52", projectDetails{Repo: "https://bitbucket.org/acme/widgets"}},
+		{"number, scp origin", "52", projectDetails{Repo: "git@bitbucket.org:acme/widgets.git"}},
+		{"number, ssh alias origin", "52", projectDetails{Repo: "ssh://git@ssh.bitbucket.org/acme/widgets.git"}},
+		{"number, altssh origin with port", "52", projectDetails{Repo: "ssh://git@altssh.bitbucket.org:443/acme/widgets.git"}},
+		{"number, scp ssh alias origin", "52", projectDetails{Repo: "git@ssh.bitbucket.org:acme/widgets.git"}},
+		{"number prefers the canonical repository", "52", projectDetails{Repo: "https://bitbucket.org/fork/widgets.git", Config: &projectConfig{CanonicalRepoURL: "https://bitbucket.org/acme/widgets"}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := c.resolvePRRef(context.Background(), tc.ref, tc.project)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != want {
+				t.Fatalf("resolved = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestResolvePRRefBitbucketRejectsMalformed(t *testing.T) {
+	c := &commandContext{}
+	for _, ref := range []string{
+		"https://bitbucket.org/acme/widgets/pull/52",
+		"https://bitbucket.org/acme/widgets/pull-requests/abc",
+		"http://bitbucket.org/acme/widgets/pull-requests/52",
+		"https://evilbitbucket.org/acme/widgets/pull-requests/52",
+	} {
+		if got, err := c.resolvePRRef(context.Background(), ref, projectDetails{}); err == nil {
+			t.Errorf("%q resolved to %q, want an error", ref, got)
+		}
+	}
+}

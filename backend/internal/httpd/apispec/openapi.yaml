@@ -9280,6 +9280,62 @@ paths:
       summary: Initialize a selected folder as a Git repository with an initial commit
       tags:
       - projects
+  /api/v1/prs:
+    post:
+      operationId: createPR
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePRRequest'
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatePRResponse'
+          description: Created
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Unprocessable Entity
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Open a pull request from a pushed branch with the repository's SCM
+        provider
+      tags:
+      - prs
   /api/v1/prs/{id}/attachment-access:
     get:
       operationId: getPRAttachmentAccess
@@ -29938,6 +29994,36 @@ components:
           $ref: '#/components/schemas/SideConversation'
       required:
       - side
+      type: object
+    CreatePRRequest:
+      properties:
+        base:
+          type: string
+        body:
+          type: string
+        head:
+          minLength: 1
+          type: string
+        repoUrl:
+          minLength: 1
+          type: string
+        title:
+          minLength: 1
+          type: string
+      required:
+      - repoUrl
+      - head
+      - title
+      type: object
+    CreatePRResponse:
+      properties:
+        prNumber:
+          type: integer
+        url:
+          type: string
+      required:
+      - prNumber
+      - url
       type: object
     CreateReportRequest:
       properties:

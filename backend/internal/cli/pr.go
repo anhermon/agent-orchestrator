@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 
@@ -44,6 +45,7 @@ func newPRCommand(ctx *commandContext) *cobra.Command {
 		Use:   "pr",
 		Short: "Manage pull requests",
 	}
+	cmd.AddCommand(newPRCreateCommand(ctx))
 	cmd.AddCommand(newPRMergeCommand(ctx))
 	cmd.AddCommand(newPRResolveCommentsCommand(ctx))
 	return cmd
@@ -146,4 +148,105 @@ func normalizePRNumber(raw string) (string, error) {
 		return "", usageError{errors.New("PR number must be a positive integer")}
 	}
 	return strconv.Itoa(n), nil
+}
+
+// createPRRequest mirrors the daemon create-PR request.
+type createPRRequest struct {
+	RepoURL string `json:"repoUrl"`
+	Head    string `json:"head"`
+	Title   string `json:"title"`
+	Body    string `json:"body,omitempty"`
+	Base    string `json:"base,omitempty"`
+}
+
+type createPRResponse struct {
+	PRNumber int    `json:"prNumber"`
+	URL      string `json:"url"`
+}
+
+// claimCreatedPR links a freshly opened PR to the calling AO session (read from
+// AO_SESSION_ID, as the other session commands do) through the daemon's claim
+// endpoint, so the link does not wait for the SCM observer's automatic
+// discovery. Outside a session it does nothing. The PR already exists by now,
+// so a failed claim is reported on stderr and never fails the command: a retry
+// would open a second PR, and discovery can still link this one later.
+func (c *commandContext) claimCreatedPR(cmd *cobra.Command, prURL string) {
+	raw := strings.TrimSpace(os.Getenv("AO_SESSION_ID"))
+	if raw == "" || strings.TrimSpace(prURL) == "" {
+		return
+	}
+	stderr := cmd.ErrOrStderr()
+	sessionID, err := normalizeSessionID(raw)
+	if err != nil {
+		fmt.Fprintf(stderr, "warning: PR opened but not claimed for the session: %v\n", err)
+		return
+	}
+	var res claimPRResponse
+	req := claimPRRequest{PR: prURL, AllowTakeover: true}
+	if err := c.postJSON(cmd.Context(), "sessions/"+url.PathEscape(sessionID)+"/pr/claim", req, &res); err != nil {
+		fmt.Fprintf(stderr, "warning: PR opened but claiming it for session %s failed (run `ao session claim-pr %s` to retry): %v\n", sessionID, prURL, err)
+		return
+	}
+	fmt.Fprintf(stderr, "claimed PR for session %s\n", sessionID)
+}
+
+func newPRCreateCommand(ctx *commandContext) *cobra.Command {
+	var title, body, base, head string
+	cmd := &cobra.Command{
+		Use:   "create --title <title> [--body <text>] [--base <branch>] [--head <branch>]",
+		Short: "Open a pull request on a Bitbucket Cloud repository",
+		Long: "Open a pull request from an already pushed branch and print its URL. Inside an AO session (AO_SESSION_ID set) the PR is also claimed for that session right away. The provider is picked from " +
+			"the origin remote of the current directory; only Bitbucket Cloud (bitbucket.org, also its ssh.bitbucket.org and altssh.bitbucket.org aliases) is handled here, " +
+			"so keep using `gh pr create` on GitHub. --head defaults to the checked-out branch and --base to " +
+			"the repository's default branch.",
+		Args: usageArgs(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			req := createPRRequest{
+				Title: strings.TrimSpace(title),
+				Body:  body,
+				Base:  strings.TrimSpace(base),
+				Head:  strings.TrimSpace(head),
+			}
+			if req.Title == "" {
+				return usageError{errors.New("usage: --title is required")}
+			}
+			remote, err := ctx.deps.CommandOutputInDir(cmd.Context(), "", "git", "remote", "get-url", "origin")
+			if err != nil {
+				return fmt.Errorf("read the origin remote (this repository needs an origin on bitbucket.org): %w: %s", err, strings.TrimSpace(string(remote)))
+			}
+			req.RepoURL = strings.TrimSpace(string(remote))
+			if req.Head == "" {
+				branch, err := ctx.deps.CommandOutputInDir(cmd.Context(), "", "git", "rev-parse", "--abbrev-ref", "HEAD")
+				if err != nil {
+					return fmt.Errorf("read the current branch: %w", err)
+				}
+				req.Head = strings.TrimSpace(string(branch))
+				if req.Head == "" || req.Head == "HEAD" {
+					return usageError{errors.New("usage: detached HEAD; pass --head <branch>")}
+				}
+			}
+			// ls-remote --exit-code exits 2 with no output when the ref is absent;
+			// any output with a failure is a real git error (auth, network).
+			if out, err := ctx.deps.CommandOutputInDir(cmd.Context(), "", "git", "ls-remote", "--exit-code", "origin", "refs/heads/"+req.Head); err != nil {
+				if detail := strings.TrimSpace(string(out)); detail != "" {
+					return fmt.Errorf("check that %s is on origin: %w: %s", req.Head, err, detail)
+				}
+				return fmt.Errorf("branch %q is not on origin: push the branch to origin first", req.Head)
+			}
+			var res createPRResponse
+			if err := ctx.postJSON(cmd.Context(), "prs", req, &res); err != nil {
+				return err
+			}
+			if _, err := fmt.Fprintln(cmd.OutOrStdout(), res.URL); err != nil {
+				return err
+			}
+			ctx.claimCreatedPR(cmd, res.URL)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&title, "title", "", "Pull request title (required)")
+	cmd.Flags().StringVar(&body, "body", "", "Pull request description")
+	cmd.Flags().StringVar(&base, "base", "", "Destination branch (default: the repository's default branch)")
+	cmd.Flags().StringVar(&head, "head", "", "Source branch, already pushed (default: the checked-out branch)")
+	return cmd
 }
