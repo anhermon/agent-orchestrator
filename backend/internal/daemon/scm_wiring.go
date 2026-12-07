@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"sync"
 
+	scmbitbucket "github.com/aoagents/agent-orchestrator/backend/internal/adapters/scm/bitbucket"
 	scmgithub "github.com/aoagents/agent-orchestrator/backend/internal/adapters/scm/github"
 	scmgitlab "github.com/aoagents/agent-orchestrator/backend/internal/adapters/scm/gitlab"
 	scmmulti "github.com/aoagents/agent-orchestrator/backend/internal/adapters/scm/multi"
@@ -14,14 +15,15 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/lifecycle"
 	scmobserve "github.com/aoagents/agent-orchestrator/backend/internal/observe/scm"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	prsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/pr"
 	reviewsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/review"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 )
 
-// startSCMObserver wires the provider-neutral SCM observer with both GitHub
-// and GitLab providers via a multi Provider dispatcher. Missing credentials
-// for one provider do not prevent the other from starting; the observer is
-// disabled only when no provider has usable credentials.
+// startSCMObserver wires the provider-neutral SCM observer with the GitHub,
+// GitLab and Bitbucket providers via a multi Provider dispatcher. Missing
+// credentials for one provider do not prevent the others from starting; the
+// observer is disabled only when no provider has usable credentials.
 func startSCMObserver(ctx context.Context, store *sqlite.Store, lcm *lifecycle.Manager, branchStates scmobserve.BranchStateReconciler, gitlabCfg config.GitLabConfig, reviewRefresher *scmReviewRefresher, logger *slog.Logger) <-chan struct{} {
 	var named []scmmulti.NamedProvider
 
@@ -37,6 +39,13 @@ func startSCMObserver(ctx context.Context, store *sqlite.Store, lcm *lifecycle.M
 		logSCMProviderDisabled(logger, "gitlab", glErr)
 	} else {
 		named = append(named, scmmulti.NamedProvider{Key: "gitlab", Provider: glProvider})
+	}
+
+	bbProvider, bbErr := newBitbucketSCMProvider(logger)
+	if bbErr != nil {
+		logSCMProviderDisabled(logger, "bitbucket", bbErr)
+	} else {
+		named = append(named, scmmulti.NamedProvider{Key: "bitbucket", Provider: bbProvider})
 	}
 
 	if len(named) == 0 {
@@ -89,8 +98,12 @@ func newGitLabSCMProvider(gitlabCfg config.GitLabConfig, logger *slog.Logger) (*
 }
 
 func logSCMProviderDisabled(logger *slog.Logger, provider string, err error) {
-	if errors.Is(err, scmgithub.ErrNoToken) || errors.Is(err, scmgithub.ErrAuthFailed) ||
-		errors.Is(err, scmgitlab.ErrNoToken) || errors.Is(err, scmgitlab.ErrAuthFailed) {
+	if errors.Is(err, scmbitbucket.ErrNoCredentials) {
+		// Not configured is the normal state for users of other providers.
+		logger.Debug("scm provider not configured", "provider", provider)
+	} else if errors.Is(err, scmgithub.ErrNoToken) || errors.Is(err, scmgithub.ErrAuthFailed) ||
+		errors.Is(err, scmgitlab.ErrNoToken) || errors.Is(err, scmgitlab.ErrAuthFailed) ||
+		errors.Is(err, scmbitbucket.ErrAuthFailed) {
 		logger.Warn("scm provider disabled: no usable token", "provider", provider, "err", err)
 	} else {
 		logger.Warn("scm provider disabled: setup failed", "provider", provider, "err", err)
@@ -108,6 +121,9 @@ func newMultiSCMProvider(gitlabCfg config.GitLabConfig, logger *slog.Logger) *sc
 	if gl, err := newGitLabSCMProvider(gitlabCfg, logger); err == nil {
 		named = append(named, scmmulti.NamedProvider{Key: "gitlab", Provider: gl})
 	}
+	if bb, err := newBitbucketSCMProvider(logger); err == nil {
+		named = append(named, scmmulti.NamedProvider{Key: "bitbucket", Provider: bb})
+	}
 	if len(named) == 0 {
 		return nil
 	}
@@ -115,7 +131,7 @@ func newMultiSCMProvider(gitlabCfg config.GitLabConfig, logger *slog.Logger) *sc
 }
 
 // newMultiSCMMerger builds a multi-merger for PR merge actions, registering
-// both GitHub and GitLab providers. When one provider is unavailable (missing
+// the GitHub, GitLab and Bitbucket providers. When one provider is unavailable (missing
 // token), the multi-merger still routes to the healthy one — same
 // degrade-gracefully pattern as newMultiSCMProvider. Returns nil when no
 // provider has usable credentials.
@@ -126,6 +142,9 @@ func newMultiSCMMerger(gitlabCfg config.GitLabConfig, logger *slog.Logger) *scmm
 	}
 	if gl, err := newGitLabSCMProvider(gitlabCfg, logger); err == nil {
 		named = append(named, scmmulti.NamedMerger{Key: "gitlab", Merger: gl})
+	}
+	if bb, err := newBitbucketSCMProvider(logger); err == nil {
+		named = append(named, scmmulti.NamedMerger{Key: "bitbucket", Merger: bb})
 	}
 	if len(named) == 0 {
 		return nil
@@ -184,4 +203,17 @@ func closedDone() <-chan struct{} {
 	done := make(chan struct{})
 	close(done)
 	return done
+}
+
+// newPRCreator builds the pull request creator for `ao pr create`. Only
+// providers that implement ports.SCMPRCreator take part (Bitbucket today;
+// GitHub and GitLab agents keep using gh and glab). With no usable credentials
+// the service has no providers and answers each request with a 501 that names
+// the missing setup.
+func newPRCreator(logger *slog.Logger) prsvc.Creator {
+	var creators []ports.SCMPRCreator
+	if bb, err := newBitbucketSCMProvider(logger); err == nil {
+		creators = append(creators, bb)
+	}
+	return prsvc.NewCreateService(creators...)
 }

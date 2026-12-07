@@ -180,6 +180,7 @@ var legacyActorlessUserCLICommands = map[string]struct{}{
 	"ao orchestrator":                           {},
 	"ao orchestrator done":                      {},
 	"ao pr":                                     {},
+	"ao pr create":                              {},
 	"ao pr merge":                               {},
 	"ao pr resolve-comments":                    {},
 	"ao pane":                                   {},

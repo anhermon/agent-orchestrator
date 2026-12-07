@@ -1509,6 +1509,7 @@ func Run(buildVersion string) (retErr error) {
 		Automations:        automationSvc,
 		DesktopWorkspaces:  sessionSvc,
 		PRs:                prActions,
+		PRCreate:           newPRCreator(log),
 		Reviews:            reviewSvc,
 		Notifications:      notifier,
 		Reports:            reportSvc,

@@ -2,6 +2,21 @@ package domain
 
 import "testing"
 
+// The Bitbucket adapter tolerates these remotes; the identity parser does not.
+func TestParseRepositoryIdentityRejectsAmbiguousRemotes(t *testing.T) {
+	for _, raw := range []string{
+		"https://bitbucket.org/acmecorp/demo-repo.git?foo=bar",
+		"https://bitbucket.org/acmecorp/demo-repo#readme",
+		"https://github.com/acme/repo?",
+		"bitbucket.org:acmecorp/demo-repo.git",
+		"github.com:acme/repo.git",
+	} {
+		if _, err := ParseRepositoryIdentity(raw); err == nil {
+			t.Fatalf("%q: want error", raw)
+		}
+	}
+}
+
 func TestCanonicalRepositoryValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name, origin, canonical string
@@ -52,5 +67,25 @@ func TestRepositoryKeyMatchesTheSameRepositoryHoweverWritten(t *testing.T) {
 	}
 	if got := RepositoryKey("/Users/me/code/app"); got != "" {
 		t.Errorf("local path key = %q, want empty", got)
+	}
+}
+
+func TestParseRepositoryIdentityLowercasesBitbucketNames(t *testing.T) {
+	for _, raw := range []string{
+		"git@bitbucket.org:AcmeCorp/Demo-Repo.git",
+		"https://bitbucket.org/AcmeCorp/Demo-Repo.git",
+	} {
+		got, err := ParseRepositoryIdentity(raw)
+		if err != nil {
+			t.Fatalf("%q: %v", raw, err)
+		}
+		if got.Namespace != "acmecorp" || got.Name != "demo-repo" {
+			t.Fatalf("%q: namespace/name = %q/%q, want acmecorp/demo-repo (as the SCM adapter and PR URL parser produce)", raw, got.Namespace, got.Name)
+		}
+	}
+	// GitHub keeps the case it was given.
+	got, err := ParseRepositoryIdentity("https://github.com/Acme/Repo.git")
+	if err != nil || got.Namespace != "Acme" || got.Name != "Repo" {
+		t.Fatalf("github identity = %+v, %v; want case preserved", got, err)
 	}
 }

@@ -126,7 +126,8 @@ func (c TrackerIntakeConfig) WithDefaults() TrackerIntakeConfig {
 // InferTrackerProvider guesses the tracker provider from a repo origin URL.
 // GitHub hosts (github.com, *.github.com, *.ghe.io) map to github; any other
 // host maps to gitlab (self-managed GitLab uses arbitrary hostnames). The
-// empty-string fallback is github for backward compatibility.
+// empty-string fallback is github for backward compatibility. Bitbucket hosts
+// map to "" (no tracker integration); callers must treat "" as unsupported.
 func InferTrackerProvider(repoURL string) TrackerProvider {
 	raw := strings.TrimSpace(repoURL)
 	if raw == "" {
@@ -145,6 +146,10 @@ func InferTrackerProvider(repoURL string) TrackerProvider {
 		return TrackerProviderGitHub
 	}
 	host := strings.TrimPrefix(strings.ToLower(parsed.Hostname()), "www.")
+	if IsBitbucketCloudHost(host) {
+		// Bitbucket has no tracker integration; callers treat "" as unsupported.
+		return ""
+	}
 	if host == "github.com" || strings.HasSuffix(host, ".github.com") || strings.HasSuffix(host, ".ghe.io") {
 		return TrackerProviderGitHub
 	}

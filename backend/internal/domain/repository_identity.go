@@ -25,6 +25,9 @@ func RepositoryProvider(host string) string {
 	if hostname, _, err := net.SplitHostPort(host); err == nil {
 		host = hostname
 	}
+	if IsBitbucketCloudHost(host) {
+		return "bitbucket"
+	}
 	host = strings.ToLower(host)
 	if host == "github.com" || host == "www.github.com" || host == "api.github.com" || strings.HasSuffix(host, ".github.com") || strings.HasSuffix(host, ".ghe.io") {
 		return "github"
@@ -33,6 +36,11 @@ func RepositoryProvider(host string) string {
 }
 
 // ParseRepositoryIdentity accepts repository URLs and Git SSH remotes, never PR URLs.
+//
+// It is deliberately stricter than the Bitbucket SCM adapter's ParseRepository:
+// a query or fragment, and an scp-style remote without the "git@" user, are
+// rejected here (the adapter tolerates and strips them). The identity authorizes
+// repositories, so an ambiguous remote must not match one.
 func ParseRepositoryIdentity(raw string) (RepositoryIdentity, error) {
 	invalid := errors.New("expected a repository URL with host and full namespace/repository")
 	if raw == "" || strings.TrimSpace(raw) != raw {
@@ -72,10 +80,26 @@ func ParseRepositoryIdentity(raw string) (RepositoryIdentity, error) {
 		}
 	}
 	provider := RepositoryProvider(u.Hostname())
-	if provider == "github" && len(parts) != 2 {
+	host := strings.ToLower(u.Host)
+	if provider == "bitbucket" {
+		// Bitbucket Cloud serves only the scheme's default port (altssh: 443),
+		// which is dropped, and ssh.bitbucket.org and altssh.bitbucket.org are
+		// aliases of bitbucket.org, so the host matches PR URLs and the SCM adapter.
+		if !BitbucketCloudPortAllowed(u.Scheme, u.Hostname(), u.Port()) {
+			return RepositoryIdentity{}, invalid
+		}
+		host = BitbucketCloudHost
+	}
+	if (provider == "github" || provider == "bitbucket") && len(parts) != 2 {
 		return RepositoryIdentity{}, invalid
 	}
-	return RepositoryIdentity{Provider: provider, Host: strings.ToLower(u.Host), Namespace: strings.Join(parts[:len(parts)-1], "/"), Name: parts[len(parts)-1]}, nil
+	namespace, name := strings.Join(parts[:len(parts)-1], "/"), parts[len(parts)-1]
+	if provider == "bitbucket" {
+		// Bitbucket workspace and repository slugs are case-insensitive and the
+		// adapter and PR URL parser lowercase them; match so aliases agree.
+		namespace, name = strings.ToLower(namespace), strings.ToLower(name)
+	}
+	return RepositoryIdentity{Provider: provider, Host: host, Namespace: namespace, Name: name}, nil
 }
 
 // RepositoryKey names a repository the same way however its remote is
