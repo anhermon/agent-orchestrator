@@ -61,6 +61,17 @@ func (s *discoveryStore) WriteSCMObservation(_ context.Context, pr domain.PullRe
 	return nil
 }
 
+func (s *discoveryStore) FindPR(_ context.Context, want domain.PullRequest) (domain.PullRequest, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, pr := range s.written {
+		if pr.URL == want.URL || (want.ProviderID != "" && pr.ProviderID == want.ProviderID) {
+			return pr, true, nil
+		}
+	}
+	return domain.PullRequest{}, false, nil
+}
+
 func (s *discoveryStore) RecordRepositoryRename(context.Context, domain.RepositoryRename) error {
 	return nil
 }

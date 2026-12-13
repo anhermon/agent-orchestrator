@@ -243,7 +243,7 @@ func TestSCMWiring_StartSCMObserverBitbucketOnly(t *testing.T) {
 	logger, records := newRecordingLogger()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // the observer must start and stop without polling
-	done := startSCMObserver(ctx, store, lifecycle.New(store, nil), nil, testGitLabConfig(), &scmReviewRefresher{}, logger)
+	done := startSCMObserver(ctx, store, lifecycle.New(store, nil), nil, testGitLabConfig(), &scmReviewRefresher{}, nil, logger)
 	select {
 	case <-done:
 	case <-time.After(30 * time.Second):
@@ -273,7 +273,7 @@ func TestSCMWiring_StartSCMObserverLogsBitbucketNotConfiguredAtDebug(t *testing.
 	logger, records := newRecordingLogger()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // GitHub/GitLab build lazily, so the observer starts; stop it at once
-	done := startSCMObserver(ctx, store, lifecycle.New(store, nil), nil, testGitLabConfig(), &scmReviewRefresher{}, logger)
+	done := startSCMObserver(ctx, store, lifecycle.New(store, nil), nil, testGitLabConfig(), &scmReviewRefresher{}, nil, logger)
 	select {
 	case <-done:
 	case <-time.After(30 * time.Second):
