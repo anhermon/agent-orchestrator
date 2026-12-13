@@ -134,6 +134,10 @@ type Deps struct {
 	// The daemon sets it; engines without a reaper leave it off.
 	AwaitBootPass bool
 
+	// Logger receives the engine's structured logs. Left nil, the engine falls
+	// back to slog.Default().
+	Logger *slog.Logger
+
 	// Clock and NewID are injectable for deterministic tests.
 	Clock func() time.Time
 	NewID func() string
@@ -150,6 +154,7 @@ type Engine struct {
 	launcher   Launcher
 	clock      func() time.Time
 	newID      func() string
+	logger     *slog.Logger
 
 	chatRecoveryDone <-chan struct{}
 
@@ -163,6 +168,14 @@ type Engine struct {
 }
 
 const autoReviewFailedRetryLimit = domain.AutoReviewFailedRetryLimit
+
+// log returns the engine's logger, or slog.Default() when none was injected.
+func (e *Engine) log() *slog.Logger {
+	if e.logger != nil {
+		return e.logger
+	}
+	return slog.Default()
+}
 
 // New wires an Engine from its dependencies, defaulting the clock and id source.
 func New(d Deps) *Engine {
@@ -184,6 +197,7 @@ func New(d Deps) *Engine {
 		launcher:     d.Launcher,
 		clock:        clock,
 		newID:        newID,
+		logger:       d.Logger,
 		triggerLocks: make(map[domain.SessionID]*sync.Mutex),
 
 		chatRecoveryDone: d.ChatRecoveryDone,
@@ -2088,7 +2102,7 @@ func (e *Engine) terminateReviewer(ctx stdctx.Context, workerID domain.SessionID
 		by = domain.ReviewCancelledByUser
 	}
 	if len(active) > 0 {
-		slog.Default().InfoContext(ctx, "review runs cancelled with their reviewer", "session", workerID, "runs", len(active), "reason", reason)
+		e.log().InfoContext(ctx, "review runs cancelled with their reviewer", "session", workerID, "runs", len(active), "reason", reason)
 	}
 	// Destroy returned, so the stop is confirmed and the runs end cancelled.
 	if err := e.endReviewerRuns(ctx, workerID, nil, endAsCancelled(by)); err != nil {

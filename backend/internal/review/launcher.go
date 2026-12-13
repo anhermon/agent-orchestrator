@@ -183,6 +183,7 @@ type agentLauncher struct {
 	auth       agentAuthResolver
 	executable func() (string, error)
 	chat       ReviewerChatController
+	logger     *slog.Logger
 	forceStop  forceStopHooks
 	stops      forceStopState
 	// pending holds review tasks still waiting for their reviewer to become
@@ -252,6 +253,20 @@ func WithRunFilePath(path string) LauncherOption {
 	return func(l *agentLauncher) {
 		l.runFile = path
 	}
+}
+
+// WithLogger sets the logger for the launcher's background delivery logs.
+// Left unset, the launcher falls back to slog.Default().
+func WithLogger(logger *slog.Logger) LauncherOption {
+	return func(l *agentLauncher) { l.logger = logger }
+}
+
+// log returns the launcher's logger, or slog.Default() when none was set.
+func (l *agentLauncher) log() *slog.Logger {
+	if l.logger != nil {
+		return l.logger
+	}
+	return slog.Default()
 }
 
 // NewLauncher builds the production reviewer launcher.
@@ -762,7 +777,7 @@ func (l *agentLauncher) deliverWhenReady(ctx context.Context, delivery *pendingD
 	if _, err := l.waitForPromptReadiness(ctx, handle, reviewerHandleID(workerID), hints, wait); err != nil {
 		if promptUndeliverable(err) {
 			if unsent, held := l.pending.abandon(handle.ID, delivery); held && l.deliveryFailed != nil {
-				slog.Default().WarnContext(ctx, "reviewer review task not delivered", "handle", handle.ID, "launch", launchID, "err", err)
+				l.log().WarnContext(ctx, "reviewer review task not delivered", "handle", handle.ID, "launch", launchID, "err", err)
 				l.deliveryFailed(ctx, workerID, launchID, unsent, errors.Errorf("reviewer prompt readiness: %w", err))
 			}
 		}
@@ -771,7 +786,7 @@ func (l *agentLauncher) deliverWhenReady(ctx context.Context, delivery *pendingD
 	alive, err := l.Alive(ctx, handle.ID, launchID)
 	if err != nil || !alive {
 		if ctx.Err() == nil {
-			slog.Default().WarnContext(ctx, "reviewer exited before its review task was delivered", "handle", handle.ID, "launch", launchID, "err", err)
+			l.log().WarnContext(ctx, "reviewer exited before its review task was delivered", "handle", handle.ID, "launch", launchID, "err", err)
 		}
 		return
 	}
@@ -779,7 +794,7 @@ func (l *agentLauncher) deliverWhenReady(ctx context.Context, delivery *pendingD
 		return l.runtime.SendMessage(ctx, handle, message)
 	})
 	if sent && err != nil {
-		slog.Default().WarnContext(ctx, "deliver reviewer review task", "handle", handle.ID, "launch", launchID, "err", err)
+		l.log().WarnContext(ctx, "deliver reviewer review task", "handle", handle.ID, "launch", launchID, "err", err)
 		// The caller already returned, so the runs whose tasks were not typed
 		// would otherwise stay running. Runs whose tasks were typed before the
 		// failure keep going.

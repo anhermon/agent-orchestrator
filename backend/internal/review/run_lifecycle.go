@@ -3,7 +3,6 @@ package review
 import (
 	stdctx "context"
 	"fmt"
-	"log/slog"
 	"slices"
 	"sync"
 	"time"
@@ -208,7 +207,7 @@ func (e *Engine) transitionRun(ctx stdctx.Context, run domain.ReviewRun, from []
 		return moved, err
 	}
 	if to.IsFinal() {
-		slog.Default().InfoContext(ctx, "review run ended", "run", run.ID, "session", run.SessionID, "harness", run.Harness,
+		e.log().InfoContext(ctx, "review run ended", "run", run.ID, "session", run.SessionID, "harness", run.Harness,
 			"from", run.Status, "status", to, "failure_reason", patch.FailureReason, "cancelled_by", patch.CancelledBy)
 	}
 	return true, nil
@@ -236,7 +235,7 @@ func (e *LaunchError) Unwrap() error { return e.Err }
 func (e *Engine) failRuns(ctx stdctx.Context, runs []domain.ReviewRun, reason domain.ReviewFailureReason, cause error) error {
 	if len(runs) == 0 {
 		if cause != nil {
-			logRunFailure(ctx, domain.ReviewRun{}, reason, cause)
+			e.logRunFailure(ctx, domain.ReviewRun{}, reason, cause)
 		}
 		return nil
 	}
@@ -249,7 +248,7 @@ func (e *Engine) failRuns(ctx stdctx.Context, runs []domain.ReviewRun, reason do
 			continue
 		}
 		if cause != nil {
-			logRunFailure(ctx, run, reason, cause)
+			e.logRunFailure(ctx, run, reason, cause)
 		}
 	}
 	return errors.Join(errs...)
@@ -263,7 +262,7 @@ func (e *Engine) failRuns(ctx stdctx.Context, runs []domain.ReviewRun, reason do
 func (e *Engine) failUndeliveredRuns(ctx stdctx.Context, workerID domain.SessionID, launchID string, runIDs []string, cause error) {
 	active, err := e.store.ListActiveReviewRunsBySession(ctx, workerID)
 	if err != nil {
-		slog.Default().WarnContext(ctx, "list review runs after a failed task delivery", "session", workerID, "err", err)
+		e.log().WarnContext(ctx, "list review runs after a failed task delivery", "session", workerID, "err", err)
 		return
 	}
 	var undelivered []domain.ReviewRun
@@ -279,17 +278,17 @@ func (e *Engine) failUndeliveredRuns(ctx stdctx.Context, workerID domain.Session
 		}
 	}
 	if err := e.failRuns(ctx, undelivered, domain.ReviewFailureLaunchFailed, cause); err != nil {
-		slog.Default().WarnContext(ctx, "fail review runs after a failed task delivery", "session", workerID, "err", err)
+		e.log().WarnContext(ctx, "fail review runs after a failed task delivery", "session", workerID, "err", err)
 	}
 }
 
-func logRunFailure(ctx stdctx.Context, run domain.ReviewRun, reason domain.ReviewFailureReason, cause error) {
+func (e *Engine) logRunFailure(ctx stdctx.Context, run domain.ReviewRun, reason domain.ReviewFailureReason, cause error) {
 	attrs := []any{"run", run.ID, "session", run.SessionID, "failure_reason", reason, "err", cause}
 	var timeout *ports.ChatStartTimeoutError
 	if errors.As(cause, &timeout) {
 		attrs = append(attrs, "stage", timeout.Stage, "timeout", timeout.Timeout)
 	}
-	slog.Default().WarnContext(ctx, "review run failed", attrs...)
+	e.log().WarnContext(ctx, "review run failed", attrs...)
 }
 
 // markRunsLaunching moves freshly queued runs to launching just before the
@@ -371,7 +370,7 @@ func (e *Engine) stopLateReviewer(ctx stdctx.Context, review domain.Review, hand
 			return nil
 		}
 	}
-	slog.Default().InfoContext(ctx, "stopping a reviewer whose passes ended while it launched", "review", review.ID, "session", review.SessionID, "spawned", spawned)
+	e.log().InfoContext(ctx, "stopping a reviewer whose passes ended while it launched", "review", review.ID, "session", review.SessionID, "spawned", spawned)
 	if !spawned {
 		return e.launcher.Cancel(ctx, handleID, review.Harness)
 	}
@@ -786,7 +785,7 @@ func (e *Engine) evaluateSessionWith(ctx stdctx.Context, workerID domain.Session
 		}
 		for _, review := range interrupt {
 			if err := e.launcher.Cancel(ctx, review.ReviewerHandleID, review.Harness); err != nil {
-				slog.Default().WarnContext(ctx, "interrupt reviewer after its pass ended", "review", review.ID, "err", err)
+				e.log().WarnContext(ctx, "interrupt reviewer after its pass ended", "review", review.ID, "err", err)
 			}
 			// Delivering the interrupt does not prove the reviewer stopped:
 			// keep it supervised until it does, or force-stop it.
@@ -946,7 +945,7 @@ func (e *Engine) forceKill(ctx stdctx.Context, run domain.ReviewRun, review doma
 	stopped, err := e.forceStop(ctx, review)
 	delete(probes, review.ID)
 	if err != nil || !stopped {
-		slog.Default().WarnContext(ctx, "force-kill reviewer after cancel timeout was not confirmed", "run", run.ID, "review", review.ID, "err", err)
+		e.log().WarnContext(ctx, "force-kill reviewer after cancel timeout was not confirmed", "run", run.ID, "review", review.ID, "err", err)
 		// The run ends cancel_unconfirmed, but the reviewer may still be
 		// running: keep force-stopping it on later passes, with the processes
 		// this attempt captured, until its death is confirmed.

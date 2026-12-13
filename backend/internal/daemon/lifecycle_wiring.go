@@ -482,11 +482,13 @@ func startSession(ctx context.Context, cfg config.Config, runtime runtimeselect.
 		Launcher: reviewcore.NewLauncher(reviewers, runtime, cfg.DataDir,
 			reviewcore.WithRunFilePath(cfg.RunFilePath),
 			reviewcore.WithAgentAuth(reviewerAgentAuth{readiness: agentReadiness}),
-			reviewcore.WithReviewerChat(reviewerChat)),
+			reviewcore.WithReviewerChat(reviewerChat),
+			reviewcore.WithLogger(log)),
 
 		ChatRecoveryDone: reviewerRecoveryDone,
 		// The reaper's first pass settles runs a previous daemon left active.
 		AwaitBootPass: true,
+		Logger:        log,
 	})
 	reviewOpts := []reviewsvc.Option{
 		reviewsvc.WithTelemetry(telemetry),
