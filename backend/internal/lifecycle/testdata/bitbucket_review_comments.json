@@ -1,0 +1,24 @@
+{
+  "pagelen": 100,
+  "values": [
+    {
+      "id": 101,
+      "content": {"raw": "Guard against a nil widget here."},
+      "user": {"display_name": "Acme Dev", "nickname": "acme-dev", "type": "user"},
+      "created_on": "2026-12-01T10:00:00.000000+00:00",
+      "deleted": false,
+      "links": {"html": {"href": "https://bitbucket.org/acme/widgets/pull-requests/7/_/diff#comment-101"}},
+      "inline": {"path": "src/widget.go", "from": null, "to": 42},
+      "resolution": null
+    },
+    {
+      "id": 102,
+      "content": {"raw": "Fixed in the latest commit."},
+      "user": {"display_name": "Acme Dev", "nickname": "acme-dev", "type": "user"},
+      "created_on": "2026-12-01T10:05:00.000000+00:00",
+      "deleted": false,
+      "links": {"html": {"href": "https://bitbucket.org/acme/widgets/pull-requests/7/_/diff#comment-102"}},
+      "parent": {"id": 101}
+    }
+  ]
+}

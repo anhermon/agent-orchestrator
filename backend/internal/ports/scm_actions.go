@@ -179,6 +179,26 @@ type SCMCommenter interface {
 	PostComment(ctx context.Context, request SCMCommentRequest) (SCMCommentResult, error)
 }
 
+// SCMReviewCommentRequest posts Body as an inline review comment anchored to
+// Line of Path on PR. Side is "RIGHT" (the new file, the default when empty) or
+// "LEFT" (the old file, for a comment on a deleted line).
+type SCMReviewCommentRequest struct {
+	PR   SCMPRRef
+	Body string
+	// Path is the repository-relative file path the comment is anchored to.
+	Path string
+	// Line is the 1-based line number on Side.
+	Line int
+	Side string
+}
+
+// SCMReviewCommenter posts inline pull-request review comments through an SCM
+// provider. Providers without the capability do not implement it, and the
+// composite provider reports ErrSCMUnsupported for them.
+type SCMReviewCommenter interface {
+	PostReviewComment(ctx context.Context, request SCMReviewCommentRequest) (SCMCommentResult, error)
+}
+
 // SCMAttachmentFile is one file attached to a pull-request comment. Name is
 // already a safe file name, ContentType the validated media type, and Data the
 // decoded file bytes.

@@ -100,6 +100,26 @@ type SubmitReviewInput struct {
 	Reviews        []SubmitReviewItem `json:"reviews,omitempty" description:"Batched review results recorded by one reviewer CLI command."`
 }
 
+// ReviewInlineCommentInput is one inline finding in a post-comments request.
+type ReviewInlineCommentInput struct {
+	Path string `json:"path" description:"Repository-relative path of the file the comment is anchored to."`
+	Line int    `json:"line" description:"1-based line number on the chosen side of the diff."`
+	Side string `json:"side,omitempty" enum:"RIGHT,LEFT" description:"RIGHT (the new file, default) or LEFT (the old file, for a deleted line)."`
+	Body string `json:"body" description:"Comment text."`
+}
+
+// PostReviewCommentsInput is the body of POST /api/v1/sessions/{sessionId}/reviews/comments.
+type PostReviewCommentsInput struct {
+	RunID    string                     `json:"runId" description:"Active review run id. The pull request is taken from this run."`
+	Body     string                     `json:"body,omitempty" description:"Optional summary posted as a top-level comment after the inline comments."`
+	Comments []ReviewInlineCommentInput `json:"comments,omitempty" description:"Inline comments, posted in order. Provide at least one comment or a summary body."`
+}
+
+// PostReviewCommentsResponse is the body of a successful post-comments request.
+type PostReviewCommentsResponse struct {
+	Posted int `json:"posted" description:"Number of comments posted, the summary included."`
+}
+
 // ReviewsController owns the session-scoped /reviews routes. A nil Svc returns 501.
 type ReviewsController struct {
 	Svc reviewsvc.Manager
@@ -117,6 +137,7 @@ func (c *ReviewsController) Register(r chi.Router) {
 	r.Post("/sessions/{sessionId}/reviews/restore", c.restore)
 	r.Post("/sessions/{sessionId}/reviews/switch", c.switchReviewer)
 	r.Post("/sessions/{sessionId}/reviews/submit", c.submit)
+	r.Post("/sessions/{sessionId}/reviews/comments", c.postComments)
 }
 
 func (c *ReviewsController) activity(w http.ResponseWriter, r *http.Request) {
@@ -432,10 +453,42 @@ func (c *ReviewsController) submit(w http.ResponseWriter, r *http.Request) {
 	envelope.WriteJSON(w, http.StatusOK, ReviewRunResponse{Review: first, Reviews: runs})
 }
 
+func (c *ReviewsController) postComments(w http.ResponseWriter, r *http.Request) {
+	if c.Svc == nil {
+		apispec.NotImplemented(w, r, "POST", "/api/v1/sessions/{sessionId}/reviews/comments")
+		return
+	}
+	var in PostReviewCommentsInput
+	if err := decodeJSON(r, &in); err != nil {
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "INVALID_JSON", "Invalid JSON body", nil)
+		return
+	}
+	if strings.TrimSpace(in.RunID) == "" {
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "REVIEW_COMMENTS_INVALID", "runId is required", nil)
+		return
+	}
+	if len(in.Comments) == 0 && strings.TrimSpace(in.Body) == "" {
+		envelope.WriteAPIError(w, r, http.StatusBadRequest, "bad_request", "REVIEW_COMMENTS_INVALID", "At least one comment or a summary body is required", nil)
+		return
+	}
+	comments := make([]reviewsvc.ReviewInlineComment, 0, len(in.Comments))
+	for _, comment := range in.Comments {
+		comments = append(comments, reviewsvc.ReviewInlineComment{Path: comment.Path, Line: comment.Line, Side: comment.Side, Body: comment.Body})
+	}
+	posted, err := c.Svc.PostReviewComments(r.Context(), sessionID(r), strings.TrimSpace(in.RunID), in.Body, comments)
+	if err != nil {
+		writeReviewError(w, r, err)
+		return
+	}
+	envelope.WriteJSON(w, http.StatusOK, PostReviewCommentsResponse{Posted: posted})
+}
+
 func writeReviewError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, reviewsvc.ErrInvalid):
 		envelope.WriteAPIError(w, r, http.StatusUnprocessableEntity, "unprocessable", "REVIEW_INVALID", err.Error(), nil)
+	case errors.Is(err, reviewsvc.ErrInlineCommentsUnsupported):
+		envelope.WriteAPIError(w, r, http.StatusNotImplemented, "not_implemented", "REVIEW_INLINE_COMMENTS_UNSUPPORTED", "The pull request's SCM provider does not support inline review comments", nil)
 	case errors.Is(err, reviewsvc.ErrNotFound):
 		envelope.WriteAPIError(w, r, http.StatusNotFound, "not_found", "REVIEW_NOT_FOUND", err.Error(), nil)
 	case errors.Is(err, reviewsvc.ErrReviewAlreadyRunning):

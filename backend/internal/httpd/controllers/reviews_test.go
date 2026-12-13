@@ -21,6 +21,14 @@ import (
 )
 
 type fakeReviewService struct {
+	// postComments* record the inline-comment post the controller forwarded.
+	postCommentsWorker  domain.SessionID
+	postCommentsRunID   string
+	postCommentsSummary string
+	postCommentsInline  []reviewsvc.ReviewInlineComment
+	postCommentsCalls   int
+	postCommentsPosted  int
+	postCommentsErr     error
 	// triggeredHarness/config record the override the controller forwarded.
 	triggeredHarness  domain.ReviewerHarness
 	triggeredConfig   domain.AgentConfig
@@ -162,6 +170,13 @@ func (f *fakeReviewService) SubmitMany(_ context.Context, _ domain.SessionID, re
 		runs = append(runs, domain.ReviewRun{ID: review.RunID, Verdict: review.Verdict, Body: review.Body, GithubReviewID: review.GithubReviewID})
 	}
 	return runs, nil
+}
+
+func (f *fakeReviewService) PostReviewComments(_ context.Context, workerID domain.SessionID, runID, summary string, comments []reviewsvc.ReviewInlineComment) (int, error) {
+	f.postCommentsCalls++
+	f.postCommentsWorker, f.postCommentsRunID, f.postCommentsSummary = workerID, runID, summary
+	f.postCommentsInline = append([]reviewsvc.ReviewInlineComment(nil), comments...)
+	return f.postCommentsPosted, f.postCommentsErr
 }
 
 func (f *fakeReviewService) List(context.Context, domain.SessionID) (reviewcore.SessionReviews, error) {
@@ -612,5 +627,67 @@ func TestReviewsListIncludesEveryActiveReviewer(t *testing.T) {
 	body, _, _ = doRequest(t, empty, "GET", "/api/v1/sessions/mer-1/reviews", "")
 	if !strings.Contains(string(body), `"activeReviewers":[]`) {
 		t.Fatalf("body = %s, want an empty activeReviewers array, never null", body)
+	}
+}
+
+func TestReviewsPostCommentsForwardsRunAndComments(t *testing.T) {
+	svc := &fakeReviewService{postCommentsPosted: 3}
+	srv := newReviewTestServer(t, svc)
+
+	body, status, headers := doRequest(t, srv, "POST", "/api/v1/sessions/mer-1/reviews/comments", `{"runId":"run-1","body":"summary","comments":[{"path":"a.go","line":4,"side":"LEFT","body":"one"},{"path":"b.go","line":9,"body":"two"}]}`)
+	assertJSON(t, headers)
+	if status != http.StatusOK || !strings.Contains(string(body), `"posted":3`) {
+		t.Fatalf("status = %d body=%s", status, body)
+	}
+	if svc.postCommentsWorker != "mer-1" || svc.postCommentsRunID != "run-1" || svc.postCommentsSummary != "summary" {
+		t.Fatalf("forwarded = %+v", svc)
+	}
+	want := []reviewsvc.ReviewInlineComment{{Path: "a.go", Line: 4, Side: "LEFT", Body: "one"}, {Path: "b.go", Line: 9, Body: "two"}}
+	if len(svc.postCommentsInline) != 2 || svc.postCommentsInline[0] != want[0] || svc.postCommentsInline[1] != want[1] {
+		t.Fatalf("inline = %+v", svc.postCommentsInline)
+	}
+}
+
+func TestReviewsPostCommentsRejectsBadRequests(t *testing.T) {
+	cases := map[string]string{
+		"invalid json":    `{`,
+		"missing run id":  `{"body":"s"}`,
+		"nothing to post": `{"runId":"run-1"}`,
+		"empty comments":  `{"runId":"run-1","body":"  ","comments":[]}`,
+	}
+	for name, payload := range cases {
+		t.Run(name, func(t *testing.T) {
+			svc := &fakeReviewService{}
+			srv := newReviewTestServer(t, svc)
+			body, status, _ := doRequest(t, srv, "POST", "/api/v1/sessions/mer-1/reviews/comments", payload)
+			if status != http.StatusBadRequest {
+				t.Fatalf("status = %d body=%s, want 400", status, body)
+			}
+			if svc.postCommentsCalls != 0 {
+				t.Fatal("service called for a request that failed validation")
+			}
+		})
+	}
+}
+
+func TestReviewsPostCommentsMapsServiceErrors(t *testing.T) {
+	cases := []struct {
+		name   string
+		err    error
+		status int
+		code   string
+	}{
+		{"unknown run", fmt.Errorf("%w: review run", reviewsvc.ErrNotFound), http.StatusNotFound, "REVIEW_NOT_FOUND"},
+		{"inactive or foreign run", fmt.Errorf("%w: review run is not running", reviewsvc.ErrInvalid), http.StatusUnprocessableEntity, "REVIEW_INVALID"},
+		{"provider without inline support", fmt.Errorf("%w: bitbucket", reviewsvc.ErrInlineCommentsUnsupported), http.StatusNotImplemented, "REVIEW_INLINE_COMMENTS_UNSUPPORTED"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newReviewTestServer(t, &fakeReviewService{postCommentsErr: tc.err})
+			body, status, _ := doRequest(t, srv, "POST", "/api/v1/sessions/mer-1/reviews/comments", `{"runId":"run-1","comments":[{"path":"a.go","line":1,"body":"x"}]}`)
+			if status != tc.status || !strings.Contains(string(body), tc.code) {
+				t.Fatalf("status = %d body=%s, want %d %s", status, body, tc.status, tc.code)
+			}
+		})
 	}
 }

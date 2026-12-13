@@ -388,6 +388,11 @@ func (m *Provider) CanMergeAsAdmin(ctx context.Context, pr ports.SCMPRRef) (bool
 	return checker.CanMergeAsAdmin(ctx, pr)
 }
 
+var (
+	_ ports.SCMCommenter       = (*Provider)(nil)
+	_ ports.SCMReviewCommenter = (*Provider)(nil)
+)
+
 // PostComment delegates to the sub-provider matching request.PR.Repo.Provider
 // when that provider supports posting comments.
 func (m *Provider) PostComment(ctx context.Context, request ports.SCMCommentRequest) (ports.SCMCommentResult, error) {
@@ -403,6 +408,23 @@ func (m *Provider) PostComment(ctx context.Context, request ports.SCMCommentRequ
 		return ports.SCMCommentResult{}, errors.Errorf("%w: comments for provider %q", ports.ErrSCMUnsupported, request.PR.Repo.Provider)
 	}
 	return commenter.PostComment(ctx, request)
+}
+
+// PostReviewComment delegates to the sub-provider matching
+// request.PR.Repo.Provider when that provider supports inline review comments.
+func (m *Provider) PostReviewComment(ctx context.Context, request ports.SCMReviewCommentRequest) (ports.SCMCommentResult, error) {
+	if m == nil {
+		return ports.SCMCommentResult{}, errors.Errorf("%w: review comment provider is unavailable", ports.ErrSCMUnsupported)
+	}
+	p, err := m.resolve(request.PR.Repo.Provider)
+	if err != nil {
+		return ports.SCMCommentResult{}, err
+	}
+	commenter, ok := p.(ports.SCMReviewCommenter)
+	if !ok {
+		return ports.SCMCommentResult{}, errors.Errorf("%w: inline review comments for provider %q", ports.ErrSCMUnsupported, request.PR.Repo.Provider)
+	}
+	return commenter.PostReviewComment(ctx, request)
 }
 
 // attachmentStore returns the sub-provider for name when it stores comment

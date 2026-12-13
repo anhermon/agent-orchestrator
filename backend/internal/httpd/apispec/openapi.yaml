@@ -19795,6 +19795,57 @@ paths:
       summary: Cancel a running code review
       tags:
       - reviews
+  /api/v1/sessions/{sessionId}/reviews/comments:
+    post:
+      operationId: postReviewComments
+      parameters:
+      - description: Session identifier, e.g. project-1.
+        in: path
+        name: sessionId
+        required: true
+        schema:
+          description: Session identifier, e.g. project-1.
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PostReviewCommentsInput'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostReviewCommentsResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Unprocessable Entity
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Post a reviewer's inline comments and summary on its run's PR
+      tags:
+      - reviews
   /api/v1/sessions/{sessionId}/reviews/comments/resolve:
     post:
       operationId: resolveReviewComment
@@ -34240,6 +34291,32 @@ components:
       - url
       - createdAt
       type: object
+    PostReviewCommentsInput:
+      properties:
+        body:
+          description: Optional summary posted as a top-level comment after the inline
+            comments.
+          type: string
+        comments:
+          description: Inline comments, posted in order. Provide at least one comment
+            or a summary body.
+          items:
+            $ref: '#/components/schemas/ReviewInlineCommentInput'
+          type: array
+        runId:
+          description: Active review run id. The pull request is taken from this run.
+          type: string
+      required:
+      - runId
+      type: object
+    PostReviewCommentsResponse:
+      properties:
+        posted:
+          description: Number of comments posted, the summary included.
+          type: integer
+      required:
+      - posted
+      type: object
     PrepareArtifactSnapshotRequest:
       properties:
         path:
@@ -35535,6 +35612,30 @@ components:
           type: string
         turnId:
           type: string
+      type: object
+    ReviewInlineCommentInput:
+      properties:
+        body:
+          description: Comment text.
+          type: string
+        line:
+          description: 1-based line number on the chosen side of the diff.
+          type: integer
+        path:
+          description: Repository-relative path of the file the comment is anchored
+            to.
+          type: string
+        side:
+          description: RIGHT (the new file, default) or LEFT (the old file, for a
+            deleted line).
+          enum:
+          - RIGHT
+          - LEFT
+          type: string
+      required:
+      - path
+      - line
+      - body
       type: object
     ReviewRun:
       properties:

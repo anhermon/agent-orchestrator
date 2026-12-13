@@ -293,6 +293,87 @@ func TestPostCommentForbidden(t *testing.T) {
 	}
 }
 
+func TestPostReviewCommentInlineTo(t *testing.T) {
+	srv := &actionsServer{routes: map[string]func(http.ResponseWriter){
+		"POST " + prPath + "/comments": writeJSON(201, `{"id":57,"content":{"raw":"nit"},"inline":{"path":"src/a.go","to":12},"links":{"html":{"href":"https://bitbucket.org/acme/widgets/pull-requests/7/_/diff#comment-57"}}}`),
+	}}
+	p := newTestProvider(t, srv)
+	res, err := p.PostReviewComment(context.Background(), ports.SCMReviewCommentRequest{PR: testPR, Body: "nit", Path: "src/a.go", Line: 12})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, _ := srv.last("POST", prPath+"/comments")
+	if call.Body != `{"content":{"raw":"nit"},"inline":{"path":"src/a.go","to":12}}` {
+		t.Fatalf("body = %s", call.Body)
+	}
+	if res.ID != "57" || res.Body != "nit" {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
+func TestPostReviewCommentLeftUsesFrom(t *testing.T) {
+	srv := &actionsServer{routes: map[string]func(http.ResponseWriter){
+		"POST " + prPath + "/comments": writeJSON(201, `{"id":58,"content":{"raw":"gone"}}`),
+	}}
+	p := newTestProvider(t, srv)
+	if _, err := p.PostReviewComment(context.Background(), ports.SCMReviewCommentRequest{PR: testPR, Body: "gone", Path: "src/a.go", Line: 3, Side: "LEFT"}); err != nil {
+		t.Fatal(err)
+	}
+	call, _ := srv.last("POST", prPath+"/comments")
+	if call.Body != `{"content":{"raw":"gone"},"inline":{"from":3,"path":"src/a.go"}}` {
+		t.Fatalf("body = %s", call.Body)
+	}
+}
+
+func TestPostReviewCommentRejectsBadInput(t *testing.T) {
+	srv := &actionsServer{routes: map[string]func(http.ResponseWriter){}}
+	p := newTestProvider(t, srv)
+	good := ports.SCMReviewCommentRequest{PR: testPR, Body: "x", Path: "a.go", Line: 1}
+	cases := map[string]func(*ports.SCMReviewCommentRequest){
+		"empty path":    func(r *ports.SCMReviewCommentRequest) { r.Path = " " },
+		"zero line":     func(r *ports.SCMReviewCommentRequest) { r.Line = 0 },
+		"negative line": func(r *ports.SCMReviewCommentRequest) { r.Line = -2 },
+		"empty body":    func(r *ports.SCMReviewCommentRequest) { r.Body = "  " },
+		"bad side":      func(r *ports.SCMReviewCommentRequest) { r.Side = "MIDDLE" },
+		"bad pr":        func(r *ports.SCMReviewCommentRequest) { r.PR.Number = 0 },
+	}
+	for name, mutate := range cases {
+		req := good
+		mutate(&req)
+		if _, err := p.PostReviewComment(context.Background(), req); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+	if len(srv.calls) != 0 {
+		t.Fatalf("calls = %d, want 0", len(srv.calls))
+	}
+}
+
+func TestPostReviewCommentUnanchorableLine(t *testing.T) {
+	srv := &actionsServer{routes: map[string]func(http.ResponseWriter){
+		"POST " + prPath + "/comments": writeJSON(400, `{"error":{"message":"Line 99 is not in the diff"}}`),
+	}}
+	p := newTestProvider(t, srv)
+	_, err := p.PostReviewComment(context.Background(), ports.SCMReviewCommentRequest{PR: testPR, Body: "x", Path: "src/a.go", Line: 99})
+	if !errors.Is(err, ports.ErrSCMRejected) {
+		t.Fatalf("err = %v, want ErrSCMRejected", err)
+	}
+	if !strings.Contains(err.Error(), "src/a.go:99") || !strings.Contains(err.Error(), "not part of the pull request diff") {
+		t.Fatalf("err = %v, want path:line and diff hint", err)
+	}
+}
+
+func TestPostReviewCommentForbidden(t *testing.T) {
+	srv := &actionsServer{routes: map[string]func(http.ResponseWriter){
+		"POST " + prPath + "/comments": writeJSON(403, `{}`),
+	}}
+	p := newTestProvider(t, srv)
+	_, err := p.PostReviewComment(context.Background(), ports.SCMReviewCommentRequest{PR: testPR, Body: "x", Path: "a.go", Line: 1})
+	if !errors.Is(err, ports.ErrSCMForbidden) {
+		t.Fatalf("err = %v, want ErrSCMForbidden", err)
+	}
+}
+
 func TestApproveRequestChangesDecline(t *testing.T) {
 	srv := &actionsServer{routes: map[string]func(http.ResponseWriter){
 		"POST " + prPath + "/approve":         writeJSON(200, `{}`),

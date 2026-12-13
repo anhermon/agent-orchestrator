@@ -21,6 +21,10 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/telemetrymeta"
 )
 
+// ErrInlineCommentsUnsupported reports that the PR's SCM provider cannot post
+// inline review comments.
+var ErrInlineCommentsUnsupported = errors.New("review: inline comments are not supported for this provider")
+
 // errRunSuperseded marks a run that became terminal before its result arrived.
 // SubmitMany treats it as stale input so it cannot strand valid sibling results
 // in the same reviewer submission.
@@ -82,6 +86,7 @@ type Manager interface {
 	ApplyReviewActivitySignal(ctx context.Context, reviewSessionID string, signal ActivitySignal) error
 	Submit(ctx context.Context, workerID domain.SessionID, runID string, verdict domain.ReviewVerdict, body, githubReviewID string) (domain.ReviewRun, error)
 	SubmitMany(ctx context.Context, workerID domain.SessionID, reviews []SubmittedReview) ([]domain.ReviewRun, error)
+	PostReviewComments(ctx context.Context, workerID domain.SessionID, runID, summaryBody string, comments []ReviewInlineComment) (int, error)
 	List(ctx context.Context, workerID domain.SessionID) (reviewcore.SessionReviews, error)
 }
 
@@ -91,6 +96,8 @@ type Service struct {
 	store              Store
 	requester          ports.SCMReviewRequester
 	resolver           ports.SCMReviewResolver
+	commenter          ports.SCMCommenter
+	inlineCommenter    ports.SCMReviewCommenter
 	clock              func() time.Time
 	telemetry          ports.EventSink
 	codexOperationGate ports.CodexOperationGate
@@ -215,6 +222,16 @@ func WithReviewRequester(requester ports.SCMReviewRequester) Option {
 // WithReviewResolver wires provider-backed review-thread resolution.
 func WithReviewResolver(resolver ports.SCMReviewResolver) Option {
 	return func(s *Service) { s.resolver = resolver }
+}
+
+// WithReviewCommenter wires provider-backed posting of a reviewer's summary
+// and inline comments. inline may be nil where the provider cannot anchor
+// comments to lines.
+func WithReviewCommenter(commenter ports.SCMCommenter, inline ports.SCMReviewCommenter) Option {
+	return func(s *Service) {
+		s.commenter = commenter
+		s.inlineCommenter = inline
+	}
 }
 
 // WithTelemetry records review outcomes.

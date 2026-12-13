@@ -41,6 +41,37 @@ func (a *actingProvider) PostComment(_ context.Context, request ports.SCMComment
 	return ports.SCMCommentResult{ID: "c1"}, nil
 }
 
+// reviewCommentProvider is a provider that can post inline review comments.
+type reviewCommentProvider struct {
+	fakeProvider
+	requests []ports.SCMReviewCommentRequest
+}
+
+func (r *reviewCommentProvider) PostReviewComment(_ context.Context, request ports.SCMReviewCommentRequest) (ports.SCMCommentResult, error) {
+	r.requests = append(r.requests, request)
+	return ports.SCMCommentResult{ID: "r1"}, nil
+}
+
+func TestPostReviewCommentRoutesByProviderAndReportsUnsupported(t *testing.T) {
+	bb := &reviewCommentProvider{fakeProvider: fakeProvider{key: "bitbucket"}}
+	gh := &actingProvider{fakeProvider: fakeProvider{key: "github"}}
+	m := New(NamedProvider{Key: "bitbucket", Provider: bb}, NamedProvider{Key: "github", Provider: gh})
+
+	bbRef := ports.SCMPRRef{Repo: ports.SCMRepo{Provider: "bitbucket"}, Number: 1}
+	got, err := m.PostReviewComment(context.Background(), ports.SCMReviewCommentRequest{PR: bbRef, Body: "x", Path: "a.go", Line: 2})
+	if err != nil || got.ID != "r1" || len(bb.requests) != 1 || bb.requests[0].Path != "a.go" {
+		t.Fatalf("got = %#v, err = %v, requests = %#v", got, err, bb.requests)
+	}
+	ghRef := ports.SCMPRRef{Repo: ports.SCMRepo{Provider: "github"}, Number: 1}
+	if _, err := m.PostReviewComment(context.Background(), ports.SCMReviewCommentRequest{PR: ghRef, Body: "x", Path: "a.go", Line: 2}); !errors.Is(err, ports.ErrSCMUnsupported) {
+		t.Fatalf("github error = %v, want unsupported", err)
+	}
+	var nilProvider *Provider
+	if _, err := nilProvider.PostReviewComment(context.Background(), ports.SCMReviewCommentRequest{PR: bbRef}); !errors.Is(err, ports.ErrSCMUnsupported) {
+		t.Fatalf("nil provider error = %v, want unsupported", err)
+	}
+}
+
 func TestPRActionsRouteByProviderAndReportUnsupported(t *testing.T) {
 	gh := &actingProvider{fakeProvider: fakeProvider{key: "github"}}
 	gl := &fakeProvider{key: "gitlab"}

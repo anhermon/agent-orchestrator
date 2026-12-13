@@ -18,6 +18,7 @@ import (
 var (
 	_ ports.SCMMerger          = (*Provider)(nil)
 	_ ports.SCMCommenter       = (*Provider)(nil)
+	_ ports.SCMReviewCommenter = (*Provider)(nil)
 	_ ports.SCMPRStateChanger  = (*Provider)(nil)
 	_ ports.SCMReviewResolver  = (*Provider)(nil)
 	_ ports.SCMReviewRequester = (*Provider)(nil)
@@ -312,6 +313,57 @@ func (p *Provider) PostComment(ctx context.Context, request ports.SCMCommentRequ
 	var created bbComment
 	if _, err := p.client.do(ctx, http.MethodPost, prAPIPath(request.PR)+"/comments", nil, payload, &created); err != nil {
 		return ports.SCMCommentResult{}, mutationError(err)
+	}
+	obs := commentObservation(&created)
+	return ports.SCMCommentResult{
+		ID:        obs.ID,
+		URL:       obs.URL,
+		Author:    obs.Author,
+		IsBot:     obs.IsBot,
+		Body:      obs.Body,
+		CreatedAt: obs.CreatedAt,
+	}, nil
+}
+
+// PostReviewComment posts an inline comment anchored to Line of Path. Side
+// RIGHT (the default) anchors to the new file with "to"; LEFT anchors to the
+// old file with "from", for a comment on a deleted line.
+func (p *Provider) PostReviewComment(ctx context.Context, request ports.SCMReviewCommentRequest) (ports.SCMCommentResult, error) {
+	if p == nil || p.client == nil {
+		return ports.SCMCommentResult{}, errors.New("bitbucket scm: review commenter is not configured")
+	}
+	if err := validPRRef(request.PR); err != nil {
+		return ports.SCMCommentResult{}, err
+	}
+	if strings.TrimSpace(request.Body) == "" {
+		return ports.SCMCommentResult{}, errors.New("bitbucket scm: comment body is required")
+	}
+	if strings.TrimSpace(request.Path) == "" {
+		return ports.SCMCommentResult{}, errors.New("bitbucket scm: inline comment path is required")
+	}
+	if request.Line <= 0 {
+		return ports.SCMCommentResult{}, fmt.Errorf("bitbucket scm: invalid inline comment line %d", request.Line)
+	}
+	lineKey := "to"
+	switch strings.ToUpper(strings.TrimSpace(request.Side)) {
+	case "", "RIGHT":
+	case "LEFT":
+		lineKey = "from"
+	default:
+		return ports.SCMCommentResult{}, fmt.Errorf("bitbucket scm: invalid inline comment side %q, want RIGHT or LEFT", request.Side)
+	}
+	payload := map[string]any{
+		"content": map[string]string{"raw": request.Body},
+		"inline":  map[string]any{"path": request.Path, lineKey: request.Line},
+	}
+	var created bbComment
+	if _, err := p.client.do(ctx, http.MethodPost, prAPIPath(request.PR)+"/comments", nil, payload, &created); err != nil {
+		err = mutationError(err)
+		if errors.Is(err, ports.ErrSCMRejected) {
+			// Bitbucket answers 400 when the line is not part of the diff.
+			return ports.SCMCommentResult{}, fmt.Errorf("bitbucket scm: inline comment at %s:%d was rejected, the line is likely not part of the pull request diff: %w", request.Path, request.Line, err)
+		}
+		return ports.SCMCommentResult{}, err
 	}
 	obs := commentObservation(&created)
 	return ports.SCMCommentResult{

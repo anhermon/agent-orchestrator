@@ -6349,6 +6349,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sessions/{sessionId}/reviews/comments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post a reviewer's inline comments and summary on its run's PR */
+        post: operations["postReviewComments"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sessions/{sessionId}/reviews/comments/resolve": {
         parameters: {
             query?: never;
@@ -11877,6 +11894,18 @@ export interface components {
             ok: boolean;
             url: string;
         };
+        PostReviewCommentsInput: {
+            /** @description Optional summary posted as a top-level comment after the inline comments. */
+            body?: string;
+            /** @description Inline comments, posted in order. Provide at least one comment or a summary body. */
+            comments?: components["schemas"]["ReviewInlineCommentInput"][];
+            /** @description Active review run id. The pull request is taken from this run. */
+            runId: string;
+        };
+        PostReviewCommentsResponse: {
+            /** @description Number of comments posted, the summary included. */
+            posted: number;
+        };
         PrepareArtifactSnapshotRequest: {
             /** @description The file's path in the session's artifact directory, slash-separated. */
             path: string;
@@ -12417,6 +12446,19 @@ export interface components {
             /** @enum {string} */
             state?: "queued" | "running" | "completed" | "recovered" | "interrupted" | "failed";
             turnId?: string;
+        };
+        ReviewInlineCommentInput: {
+            /** @description Comment text. */
+            body: string;
+            /** @description 1-based line number on the chosen side of the diff. */
+            line: number;
+            /** @description Repository-relative path of the file the comment is anchored to. */
+            path: string;
+            /**
+             * @description RIGHT (the new file, default) or LEFT (the old file, for a deleted line).
+             * @enum {string}
+             */
+            side?: "RIGHT" | "LEFT";
         };
         ReviewRun: {
             autoInjectReview: boolean;
@@ -39140,6 +39182,69 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CancelReviewResponse"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    postReviewComments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Session identifier, e.g. project-1. */
+                sessionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PostReviewCommentsInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PostReviewCommentsResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
                 };
             };
             /** @description Not Found */
