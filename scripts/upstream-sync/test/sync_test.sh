@@ -872,6 +872,13 @@ check "w2: --settings passed" grep -qx 'arg=--settings' "$T/claude.log"
 check "w2: setting sources are not local" bash -c "grep -A1 -x 'arg=--setting-sources' '$T/claude.log' | tail -n 1 | grep -vq 'arg=local'"
 check "w2: settings file has deny rules and no hooks" bash -c "grep -q '\"deny\"' '$T/claude.log.settings' && grep -q 'disableAllHooks' '$T/claude.log.settings' && ! grep -q '\"hooks\"' '$T/claude.log.settings'"
 check "w2: deny rules cover credential stores" grep -q '\.ssh' "$T/claude.log.settings"
+# Only Edit(path) rules gate file writes (Write(path) rules are not matched and only produce
+# warnings), so every credential store needs both a Read and an Edit deny and no Write rule.
+for p in .ssh .aws .config .gnupg .kube .docker .netrc .npmrc .gitconfig .git-credentials; do
+  check "w2: Read deny for ~/$p" grep -qE "\"Read\(//[^\"]*/${p//./[.]}/\*\*\)\"" "$T/claude.log.settings"
+  check "w2: Edit deny for ~/$p" grep -qE "\"Edit\(//[^\"]*/${p//./[.]}/\*\*\)\"" "$T/claude.log.settings"
+done
+check "w2: no ineffective Write deny rules" bash -c "! grep -q 'Write(' '$T/claude.log.settings'"
 check "w2: settings file is not inside the worktree" bash -c "! grep -q 'arg=$T/clone-sync' '$T/claude.log'"
 check "w2: temp settings file removed" bash -c "! ls '$T/logs'/.resolver-settings.* >/dev/null 2>&1"
 

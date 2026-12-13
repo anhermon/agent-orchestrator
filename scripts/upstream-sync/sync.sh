@@ -381,12 +381,12 @@ render_prompt() {
 write_resolver_settings() {
   local home_dir="${HOME:-/nonexistent}" rules="" p
   for p in .ssh .aws .config .gnupg .kube .docker .netrc .npmrc .gitconfig .git-credentials; do
-    rules="$rules${rules:+,}\"Read(//${home_dir#/}/$p/**)\",\"Edit(//${home_dir#/}/$p/**)\",\"Write(//${home_dir#/}/$p/**)\""
+    rules="$rules${rules:+,}\"Read(//${home_dir#/}/$p/**)\",\"Edit(//${home_dir#/}/$p/**)\""
   done
   for p in etc private/etc var/root; do
-    rules="$rules,\"Read(//$p/**)\",\"Edit(//$p/**)\",\"Write(//$p/**)\""
+    rules="$rules,\"Read(//$p/**)\",\"Edit(//$p/**)\""
   done
-  rules="$rules,\"Read(//${REPO#/}/**)\",\"Edit(//${REPO#/}/**)\",\"Write(//${REPO#/}/**)\""
+  rules="$rules,\"Read(//${REPO#/}/**)\",\"Edit(//${REPO#/}/**)\""
   RESOLVER_SETTINGS="$(mktemp "$LOG_DIR/.resolver-settings.XXXXXX")"
   printf '{\n  "disableAllHooks": true,\n  "permissions": {\n    "defaultMode": "acceptEdits",\n    "deny": [%s]\n  }\n}\n' "$rules" >"$RESOLVER_SETTINGS"
 }
