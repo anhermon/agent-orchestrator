@@ -802,6 +802,25 @@ func TestReviewTriggerSurfacesAlreadyReviewedConflict(t *testing.T) {
 	}
 }
 
+func TestReviewTriggerExitsNonZeroAndPrintsTheCauseOnServerFailure(t *testing.T) {
+	cfg := setReviewEnv(t)
+	srv, _ := reviewServer(t, http.StatusInternalServerError, `{"message":"Review operation failed: reviewer launch failed (launch_failed): ACP session/new timed out after 1m0s waiting for the agent to start","code":"REVIEW_OPERATION_FAILED","requestId":"req-7"}`)
+	writeRunFileFor(t, cfg, srv)
+
+	_, _, err := executeCLI(t, aliveDeps(), "review", "trigger", "mer-1")
+	if err == nil {
+		t.Fatal("review trigger returned nil for an HTTP 500")
+	}
+	if got := ExitCode(err); got == 0 {
+		t.Fatalf("exit code = %d, want non-zero; err=%v", got, err)
+	}
+	for _, want := range []string{"REVIEW_OPERATION_FAILED", "session/new timed out after 1m0s", "req-7"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %q, want %q", err, want)
+		}
+	}
+}
+
 func TestReviewListDefaultsToCallingSession(t *testing.T) {
 	cfg := setReviewEnv(t)
 	t.Setenv("AO_SESSION_ID", "mer-3")

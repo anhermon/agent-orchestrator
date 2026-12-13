@@ -153,6 +153,9 @@ type conversation struct {
 	// openedWith is how the live session was opened, to reopen it after a
 	// rollback. Guarded by mu.
 	openedWith *sessionParams
+	// handshakeLimit bounds the session/close and session/resume of a reopen;
+	// zero means defaultHandshakeTimeout.
+	handshakeLimit time.Duration
 
 	// handshake is the agent's initialize answer, for steering details that
 	// vary by agent version.

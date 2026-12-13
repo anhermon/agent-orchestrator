@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -187,6 +188,54 @@ func TestReviewsTrigger_MissingReviewerBinaryReturns422WithCause(t *testing.T) {
 	mustJSON(t, body, &got)
 	if !strings.Contains(got.Message, "claude") || !strings.Contains(got.Message, ports.ErrAgentBinaryNotFound.Error()) {
 		t.Fatalf("message = %q, want reviewer binary cause", got.Message)
+	}
+}
+
+func TestReviewsTrigger_ReviewerStartTimeoutReturns504WithStageAndHint(t *testing.T) {
+	timeout := &ports.ChatStartTimeoutError{Stage: "session/new", Timeout: time.Minute, Err: context.DeadlineExceeded}
+	err := &reviewcore.LaunchError{Reason: domain.ReviewFailureLaunchFailed, Err: fmt.Errorf("launch reviewer: %w", timeout)}
+	srv := newReviewTestServer(t, &fakeReviewService{triggerErr: err})
+
+	body, status, headers := doRequest(t, srv, "POST", "/api/v1/sessions/mer-1/reviews/trigger", "")
+	assertJSON(t, headers)
+	assertErrorCode(t, body, status, http.StatusGatewayTimeout, "REVIEWER_START_TIMEOUT")
+
+	var got errorBody
+	mustJSON(t, body, &got)
+	for _, want := range []string{"session/new", "1m0s", "retry", "AO_ACP_HANDSHAKE_TIMEOUT"} {
+		if !strings.Contains(got.Message, want) {
+			t.Fatalf("message = %q, want it to mention %q", got.Message, want)
+		}
+	}
+}
+
+func TestReviewsTrigger_LaunchFailureIncludesSanitizedCause(t *testing.T) {
+	cause := fmt.Errorf("launch reviewer: spawn widgets\n\tfailed: %s", strings.Repeat("x", 600))
+	err := &reviewcore.LaunchError{Reason: domain.ReviewFailureLaunchFailed, Err: cause}
+	srv := newReviewTestServer(t, &fakeReviewService{triggerErr: err})
+
+	body, status, _ := doRequest(t, srv, "POST", "/api/v1/sessions/mer-1/reviews/trigger", "")
+	assertErrorCode(t, body, status, http.StatusInternalServerError, "REVIEW_OPERATION_FAILED")
+
+	var got errorBody
+	mustJSON(t, body, &got)
+	if !strings.Contains(got.Message, "launch_failed") || !strings.Contains(got.Message, "spawn widgets failed:") {
+		t.Fatalf("message = %q, want the reason and the cause on one line", got.Message)
+	}
+	if strings.ContainsAny(got.Message, "\n\t") || len(got.Message) > 400 {
+		t.Fatalf("message = %q (%d bytes), want a single bounded line", got.Message, len(got.Message))
+	}
+}
+
+func TestReviewsTrigger_UnknownFailureKeepsTheFixedMessage(t *testing.T) {
+	srv := newReviewTestServer(t, &fakeReviewService{triggerErr: fmt.Errorf("database exploded at /var/lib/acme")})
+
+	body, status, _ := doRequest(t, srv, "POST", "/api/v1/sessions/mer-1/reviews/trigger", "")
+	assertErrorCode(t, body, status, http.StatusInternalServerError, "REVIEW_OPERATION_FAILED")
+	var got errorBody
+	mustJSON(t, body, &got)
+	if got.Message != "Review operation failed" {
+		t.Fatalf("message = %q, want the fixed text", got.Message)
 	}
 }
 

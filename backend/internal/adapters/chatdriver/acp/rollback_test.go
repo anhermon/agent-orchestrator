@@ -10,6 +10,7 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"time"
 
 	acpsdk "github.com/coder/acp-go-sdk"
 
@@ -56,6 +57,13 @@ func TestRollbackIsAdvertisedOnlyWhenTheBindingSupportsTheServer(t *testing.T) {
 // resume sessions, with run as the binding's rollback.
 func rollbackTestDriver(t *testing.T, agent *fakeAgent, run func(context.Context, RollbackRequest) (RollbackResult, error)) (ports.ChatConversation, string) {
 	t.Helper()
+	return rollbackTestDriverWithLimit(t, agent, 0, run)
+}
+
+// rollbackTestDriverWithLimit is rollbackTestDriver with the driver's startup
+// stage limit set; zero keeps the default.
+func rollbackTestDriverWithLimit(t *testing.T, agent *fakeAgent, limit time.Duration, run func(context.Context, RollbackRequest) (RollbackResult, error)) (ports.ChatConversation, string) {
+	t.Helper()
 	caps := closeAndResume().AgentCapabilities
 	agent.capabilities = &caps
 	driver := New(Config{
@@ -68,6 +76,7 @@ func rollbackTestDriver(t *testing.T, agent *fakeAgent, run func(context.Context
 			return []acpsdk.ContentBlock{acpsdk.TextBlock(cfg.SystemPrompt)}
 		},
 	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	driver.handshakeTimeout = limit
 	driver.useTestProcess(fakeSpawn(agent))
 	workspace := t.TempDir()
 	opened, err := driver.Start(context.Background(), ports.ChatStartConfig{WorkspacePath: workspace, SystemPrompt: rollbackStanding})
@@ -143,6 +152,26 @@ func TestRollbackToMessageStandsWhenTheSessionCannotBeReopened(t *testing.T) {
 	// The agent forgot the turns, so AO must hide them as well.
 	if err := opened.(ports.ChatMessageRollbacker).RollbackToMessage(ctx, ports.ChatRollbackTarget{UserMessages: []string{"x"}}); err != nil {
 		t.Fatalf("RollbackToMessage = %v, want the rollback to stand", err)
+	}
+}
+
+func TestRollbackReopenIsBoundedByTheDriversHandshakeLimit(t *testing.T) {
+	agent := &fakeAgent{blockResume: true}
+	opened, _ := rollbackTestDriverWithLimit(t, agent, 100*time.Millisecond, func(context.Context, RollbackRequest) (RollbackResult, error) {
+		return RollbackResult{}, nil
+	})
+
+	start := time.Now()
+	if err := opened.(ports.ChatMessageRollbacker).RollbackToMessage(context.Background(), ports.ChatRollbackTarget{UserMessages: []string{"x"}}); err != nil {
+		t.Fatalf("RollbackToMessage = %v, want the rollback to stand", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("rollback took %v, want the reopen cut off by the driver's 100ms handshake limit", elapsed)
+	}
+	agent.mu.Lock()
+	defer agent.mu.Unlock()
+	if agent.resumeCalls != 1 {
+		t.Fatalf("resume calls = %d, want the blocked resume attempted once", agent.resumeCalls)
 	}
 }
 

@@ -2,8 +2,10 @@ package controllers
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
+	"unicode"
 
 	"github.com/go-chi/chi/v5"
 
@@ -453,8 +455,45 @@ func writeReviewError(w http.ResponseWriter, r *http.Request, err error) {
 			message = authErr.Guidance
 		}
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "REVIEWER_AUTH_REQUIRED", message, nil)
+	case errors.Is(err, ports.ErrChatStartTimeout):
+		envelope.WriteAPIError(w, r, http.StatusGatewayTimeout, "gateway_timeout", "REVIEWER_START_TIMEOUT", startTimeoutMessage(err), nil)
 	default:
 		envelope.CaptureError(r, err)
-		envelope.WriteAPIError(w, r, http.StatusInternalServerError, "internal", "REVIEW_OPERATION_FAILED", "Review operation failed", nil)
+		message := "Review operation failed"
+		var launchErr *reviewcore.LaunchError
+		if errors.As(err, &launchErr) {
+			message += ": " + sanitizeCause(launchErr.Error())
+		}
+		envelope.WriteAPIError(w, r, http.StatusInternalServerError, "internal", "REVIEW_OPERATION_FAILED", message, nil)
 	}
+}
+
+// startTimeoutMessage tells the caller which startup stage timed out, how long
+// it was given, and what to do about it.
+func startTimeoutMessage(err error) string {
+	stage, limit := "startup", ""
+	var timeout *ports.ChatStartTimeoutError
+	if errors.As(err, &timeout) {
+		stage, limit = timeout.Stage, " after "+timeout.Timeout.String()
+	}
+	return fmt.Sprintf("The reviewer agent did not finish %s%s; retry the review, or raise %s if the agent is slow to start",
+		stage, limit, ports.ChatHandshakeTimeoutEnv)
+}
+
+// maxReviewCauseLength bounds the cause text a review error response carries.
+const maxReviewCauseLength = 300
+
+// sanitizeCause reduces an error to one bounded line of printable text.
+func sanitizeCause(cause string) string {
+	line := strings.Join(strings.Fields(cause), " ")
+	line = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, line)
+	if runes := []rune(line); len(runes) > maxReviewCauseLength {
+		line = string(runes[:maxReviewCauseLength]) + "..."
+	}
+	return line
 }

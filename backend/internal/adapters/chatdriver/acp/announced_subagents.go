@@ -692,7 +692,11 @@ func (c *conversation) rememberAnnouncedSubagents(send func(ctx context.Context,
 			c.mu.Lock()
 			params := map[string]any{"sessionId": c.sessionID, "state": c.rememberedAnnouncedLocked()}
 			c.mu.Unlock()
-			ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
+			limit := c.handshakeLimit
+			if limit <= 0 {
+				limit = defaultHandshakeTimeout
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), limit)
 			err := send(ctx, params)
 			cancel()
 			if err != nil && c.log != nil {

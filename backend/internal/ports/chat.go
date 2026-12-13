@@ -11,6 +11,30 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
 
+// ChatHandshakeTimeoutEnv names the environment variable that raises or lowers
+// how long a chat provider may take to answer each startup stage.
+const ChatHandshakeTimeoutEnv = "AO_ACP_HANDSHAKE_TIMEOUT"
+
+// ChatStartTimeoutError reports which startup handshake stage ran out of time
+// and how long it was given. It matches ErrChatStartTimeout and unwraps to the
+// transport error that ended the wait.
+type ChatStartTimeoutError struct {
+	// Stage is the protocol step, such as "session/new".
+	Stage string
+	// Timeout is the limit the stage was given.
+	Timeout time.Duration
+	// Err is the underlying cause.
+	Err error
+}
+
+func (e *ChatStartTimeoutError) Error() string {
+	return fmt.Sprintf("ACP %s timed out after %s waiting for the agent to start: %v", e.Stage, e.Timeout, e.Err)
+}
+
+func (e *ChatStartTimeoutError) Is(target error) bool { return target == ErrChatStartTimeout }
+
+func (e *ChatStartTimeoutError) Unwrap() error { return e.Err }
+
 // The Chat controller contract.
 //
 // This is deliberately separate from the Agent/Runtime ports: those describe
@@ -43,6 +67,10 @@ var (
 	ErrChatSandboxUnavailable = errors.New("chat sandbox unavailable")
 	// ErrChatAuthRequired means the provider is installed but not authenticated.
 	ErrChatAuthRequired = errors.New("chat driver requires authentication")
+	// ErrChatStartTimeout means the provider did not answer a startup handshake
+	// stage (initialize, session/new) within its time limit. The wrapped
+	// ChatStartTimeoutError names the stage and the limit.
+	ErrChatStartTimeout = errors.New("chat provider start timed out")
 	// ErrChatResumeFailed means a stored provider conversation could not be
 	// resumed. Callers must surface a recovery choice, never silently start a
 	// new provider conversation.

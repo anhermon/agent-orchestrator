@@ -842,6 +842,7 @@ type fakeAgent struct {
 	authMethods       []string
 	capabilities      *acpsdk.AgentCapabilities
 	initErr           error
+	newSessionHold    chan struct{}
 	newParams         acpsdk.NewSessionRequest
 	loadParams        acpsdk.LoadSessionRequest
 	resumeParams      acpsdk.ResumeSessionRequest
@@ -1153,7 +1154,15 @@ func (a *fakeAgent) NewSession(ctx context.Context, params acpsdk.NewSessionRequ
 	a.mu.Lock()
 	a.newParams = params
 	updates := append([]acpsdk.SessionUpdate(nil), a.newSessionUpdates...)
+	hold := a.newSessionHold
 	a.mu.Unlock()
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return acpsdk.NewSessionResponse{}, ctx.Err()
+		}
+	}
 	for _, update := range updates {
 		if err := a.conn.SessionUpdate(ctx, acpsdk.SessionNotification{SessionId: "claude-session-1", Update: update}); err != nil {
 			return acpsdk.NewSessionResponse{}, err

@@ -2,6 +2,7 @@ package review
 
 import (
 	stdctx "context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -213,22 +214,42 @@ func (e *Engine) transitionRun(ctx stdctx.Context, run domain.ReviewRun, from []
 	return true, nil
 }
 
+// LaunchError is a failed reviewer launch: Reason is the failure recorded on
+// the runs and Err the cause, which is otherwise only logged. It matches
+// whatever Err matches, so callers can still test for ports.ErrChatAuthRequired
+// or ports.ErrChatStartTimeout.
+type LaunchError struct {
+	Reason domain.ReviewFailureReason
+	Err    error
+}
+
+func (e *LaunchError) Error() string {
+	return fmt.Sprintf("reviewer launch failed (%s): %v", e.Reason, e.Err)
+}
+
+func (e *LaunchError) Unwrap() error { return e.Err }
+
 // failRuns moves every still-in-flight run in runs to failed with reason. The
-// cause is logged rather than stored: body only ever holds review text.
+// cause is logged rather than stored: body only ever holds review text. It is
+// logged even when another writer (the launch sweep) already ended the run, or
+// when there are no runs to move, so a failed launch always leaves its cause.
 func (e *Engine) failRuns(ctx stdctx.Context, runs []domain.ReviewRun, reason domain.ReviewFailureReason, cause error) error {
 	if len(runs) == 0 {
+		if cause != nil {
+			logRunFailure(ctx, domain.ReviewRun{}, reason, cause)
+		}
 		return nil
 	}
 	now := e.clock()
 	var errs []error
 	for _, run := range runs {
-		moved, err := e.transitionRun(ctx, run, inFlightRunStatuses, domain.ReviewRunFailed, domain.ReviewRunPatch{FailureReason: reason, EndedAt: &now})
+		_, err := e.transitionRun(ctx, run, inFlightRunStatuses, domain.ReviewRunFailed, domain.ReviewRunPatch{FailureReason: reason, EndedAt: &now})
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		if moved && cause != nil {
-			slog.Default().WarnContext(ctx, "review run failed", "run", run.ID, "session", run.SessionID, "failure_reason", reason, "err", cause)
+		if cause != nil {
+			logRunFailure(ctx, run, reason, cause)
 		}
 	}
 	return errors.Join(errs...)
@@ -260,6 +281,15 @@ func (e *Engine) failUndeliveredRuns(ctx stdctx.Context, workerID domain.Session
 	if err := e.failRuns(ctx, undelivered, domain.ReviewFailureLaunchFailed, cause); err != nil {
 		slog.Default().WarnContext(ctx, "fail review runs after a failed task delivery", "session", workerID, "err", err)
 	}
+}
+
+func logRunFailure(ctx stdctx.Context, run domain.ReviewRun, reason domain.ReviewFailureReason, cause error) {
+	attrs := []any{"run", run.ID, "session", run.SessionID, "failure_reason", reason, "err", cause}
+	var timeout *ports.ChatStartTimeoutError
+	if errors.As(cause, &timeout) {
+		attrs = append(attrs, "stage", timeout.Stage, "timeout", timeout.Timeout)
+	}
+	slog.Default().WarnContext(ctx, "review run failed", attrs...)
 }
 
 // markRunsLaunching moves freshly queued runs to launching just before the

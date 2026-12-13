@@ -692,6 +692,9 @@ func (e *Engine) TriggerWithOptions(ctx stdctx.Context, workerID domain.SessionI
 		if failErr := e.failRuns(settleCtx, created, reason, err); failErr != nil {
 			err = errors.Join(err, failErr)
 		}
+		if reason == domain.ReviewFailureLaunchFailed {
+			err = &LaunchError{Reason: reason, Err: err}
+		}
 		// A restarted pass whose replacement did not start is still served by
 		// the previous reviewer. If that reviewer was stopped, rollback has
 		// already failed it and this is a no-op.

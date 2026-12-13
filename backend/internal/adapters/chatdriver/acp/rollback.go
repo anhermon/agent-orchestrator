@@ -171,10 +171,14 @@ func (c *conversation) reopenSession(ctx context.Context, sessionID string) erro
 	c.mu.Lock()
 	params := c.openedWith
 	c.mu.Unlock()
+	limit := c.handshakeLimit
+	if limit <= 0 {
+		limit = defaultHandshakeTimeout
+	}
 	if params == nil {
 		return errors.New("the session's open parameters are unknown")
 	}
-	reopenCtx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+	reopenCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	if _, err := c.conn.CloseSession(reopenCtx, acpsdk.CloseSessionRequest{SessionId: acpsdk.SessionId(sessionID)}); err != nil {
 		return errors.Errorf("session/close: %w", err)

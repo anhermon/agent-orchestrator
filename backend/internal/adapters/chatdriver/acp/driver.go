@@ -10,7 +10,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,7 +26,34 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
-const handshakeTimeout = ports.ChatStartHandshakeLimit
+const defaultHandshakeTimeout = ports.ChatStartHandshakeLimit
+
+// HandshakeTimeoutEnv overrides how long each ACP startup stage (initialize,
+// session/new, session/resume, session/fork) may take. It accepts a Go
+// duration ("90s", "2m") or whole seconds, is read once when a driver is
+// built, and falls back to the chat start handshake limit when unset or invalid.
+const HandshakeTimeoutEnv = ports.ChatHandshakeTimeoutEnv
+
+// handshakeTimeoutFromEnv resolves the startup stage limit from getenv. A
+// value that does not parse or is not positive keeps the default and warns.
+func handshakeTimeoutFromEnv(getenv func(string) string, log *slog.Logger) time.Duration {
+	raw := strings.TrimSpace(getenv(HandshakeTimeoutEnv))
+	if raw == "" {
+		return defaultHandshakeTimeout
+	}
+	timeout, err := time.ParseDuration(raw)
+	if err != nil {
+		if seconds, secErr := strconv.Atoi(raw); secErr == nil {
+			timeout, err = time.Duration(seconds)*time.Second, nil
+		}
+	}
+	if err != nil || timeout <= 0 {
+		log.Warn("ignoring invalid ACP handshake timeout; using the default",
+			"env", HandshakeTimeoutEnv, "value", raw, "default", defaultHandshakeTimeout)
+		return defaultHandshakeTimeout
+	}
+	return timeout
+}
 
 // Launch describes one ACP agent process. Command may be either AO's packaged
 // protocol bridge or the exact user-installed provider executable resolved by
@@ -375,6 +404,9 @@ type Driver struct {
 	spawn       spawnFunc // short-lived catalog discovery only
 	openProcess func(context.Context, LaunchConfig, func(context.Context) (map[string]string, error)) (*process, error)
 	connectHost func(context.Context, persistenthost.Config) (*persistenthost.Transport, error)
+	// handshakeTimeout bounds each startup stage; New reads it from the
+	// environment once.
+	handshakeTimeout time.Duration
 }
 
 var _ ports.ChatDriver = (*Driver)(nil)
@@ -385,7 +417,10 @@ func New(cfg Config, log *slog.Logger) *Driver {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	driver := &Driver{cfg: cfg, log: log, spawn: spawnAgent, connectHost: persistenthost.ConnectOrStart}
+	driver := &Driver{
+		cfg: cfg, log: log, spawn: spawnAgent, connectHost: persistenthost.ConnectOrStart,
+		handshakeTimeout: handshakeTimeoutFromEnv(os.Getenv, log),
+	}
 	driver.openProcess = driver.connectProcess
 	return driver
 }
@@ -496,14 +531,14 @@ func (d *Driver) discoverConfigOptions(ctx context.Context, workingDir string, c
 	}
 	defer func() { _ = conv.Close() }()
 
-	openCtx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+	openCtx, cancel := context.WithTimeout(ctx, d.handshakeLimit())
 	defer cancel()
 	resp, err := conv.conn.NewSession(openCtx, acpsdk.NewSessionRequest{
 		Cwd:        workingDir,
 		McpServers: []acpsdk.McpServer{},
 	})
 	if err != nil {
-		return nil, normalizeACPError("ACP session/new", err)
+		return nil, normalizeACPHandshakeError("session/new", d.handshakeLimit(), err)
 	}
 	var options []ports.ChatConfigOption
 	if d.cfg.Harness != domain.HarnessHermes {
@@ -698,7 +733,7 @@ func (d *Driver) openNewSession(
 	if d.cfg.SessionMeta != nil {
 		meta = d.cfg.SessionMeta(launchCfg)
 	}
-	openCtx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+	openCtx, cancel := context.WithTimeout(ctx, d.handshakeLimit())
 	defer cancel()
 	sessionStarted := time.Now()
 	resp, err := conv.conn.NewSession(openCtx, acpsdk.NewSessionRequest{
@@ -712,7 +747,7 @@ func (d *Driver) openNewSession(
 		conv.rememberSession(sessionParams{cwd: launchCfg.WorkspacePath, additional: additional, mcpServers: mcpServers, meta: meta})
 	}
 	if err != nil {
-		return normalizeACPError("ACP session/new", err)
+		return normalizeACPHandshakeError("session/new", d.handshakeLimit(), err)
 	}
 	if resp.SessionId == "" {
 		return errors.New("ACP session/new returned no session id")
@@ -945,7 +980,7 @@ func (d *Driver) resumeSession(
 		return nil, errors.Errorf("%w: %w", ports.ErrChatResumeFailed, err)
 	}
 
-	resumeCtx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+	resumeCtx, cancel := context.WithTimeout(ctx, d.handshakeLimit())
 	defer cancel()
 	meta := map[string]any(nil)
 	if d.cfg.SessionMeta != nil {
@@ -1150,6 +1185,7 @@ func (d *Driver) initialize(
 	conv.backgroundObserved.Store = backgroundtasks.NewFileStore(cfg.DataDir)
 	conv.backgroundObserved.Log = d.log
 	conv.harness = d.cfg.Harness
+	conv.handshakeLimit = d.handshakeLimit()
 	conv.suppressSessionModes = d.cfg.SuppressSessionModes
 	conv.resetsConversation = d.cfg.ResetsConversation
 	conv.steering = steeringFor(d.cfg)
@@ -1239,7 +1275,7 @@ func (d *Driver) initialize(
 		return conv, init, state, nil
 	}
 
-	initCtx, cancel := context.WithTimeout(ctx, handshakeTimeout)
+	initCtx, cancel := context.WithTimeout(ctx, d.handshakeLimit())
 	defer cancel()
 	airCapabilities := []string{"sessionFailure"}
 	if d.cfg.AsyncTasks {
@@ -1277,6 +1313,9 @@ func (d *Driver) initialize(
 		conv.discard()
 		if isACPAuthRequired(err) {
 			return nil, acpsdk.InitializeResponse{}, nil, normalizeACPError("ACP initialize", err)
+		}
+		if isACPDeadline(err) {
+			return nil, acpsdk.InitializeResponse{}, nil, normalizeACPHandshakeError("initialize", d.handshakeLimit(), err)
 		}
 		return nil, acpsdk.InitializeResponse{}, nil, markAgentAnswered(errors.Errorf("%w: ACP initialize: %w", ports.ErrChatDriverIncompatible, err))
 	}
@@ -1652,6 +1691,39 @@ func isACPRequestCancelled(err error) bool {
 		return strings.Contains(reason, "context canceled")
 	}
 	return false
+}
+
+// handshakeLimit is the per-stage startup limit, defaulting for a Driver not
+// built by New.
+func (d *Driver) handshakeLimit() time.Duration {
+	if d.handshakeTimeout > 0 {
+		return d.handshakeTimeout
+	}
+	return defaultHandshakeTimeout
+}
+
+// isACPDeadline reports whether err is a deadline that expired locally or an
+// agent answering -32603 because its own request deadline expired.
+func isACPDeadline(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var requestErr *acpsdk.RequestError
+	if !errors.As(err, &requestErr) || requestErr.Code != -32603 {
+		return false
+	}
+	data, _ := requestErr.Data.(map[string]any)
+	detail, _ := data["error"].(string)
+	return strings.Contains(strings.ToLower(detail), "context deadline exceeded")
+}
+
+// normalizeACPHandshakeError is normalizeACPError for a startup stage: a
+// deadline becomes a ports.ChatStartTimeoutError naming the stage and limit.
+func normalizeACPHandshakeError(stage string, timeout time.Duration, err error) error {
+	if isACPDeadline(err) && !isACPAuthRequired(err) {
+		return &ports.ChatStartTimeoutError{Stage: stage, Timeout: timeout, Err: err}
+	}
+	return normalizeACPError("ACP "+stage, err)
 }
 
 func normalizeACPError(operation string, err error) error {
