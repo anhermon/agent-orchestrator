@@ -192,6 +192,7 @@ func (c *commandContext) claimCreatedPR(cmd *cobra.Command, prURL string) {
 
 func newPRCreateCommand(ctx *commandContext) *cobra.Command {
 	var title, body, base, head string
+	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "create --title <title> [--body <text>] [--base <branch>] [--head <branch>]",
 		Short: "Open a pull request on a Bitbucket Cloud repository",
@@ -237,7 +238,11 @@ func newPRCreateCommand(ctx *commandContext) *cobra.Command {
 			if err := ctx.postJSON(cmd.Context(), "prs", req, &res); err != nil {
 				return err
 			}
-			if _, err := fmt.Fprintln(cmd.OutOrStdout(), res.URL); err != nil {
+			if asJSON {
+				if err := writeJSON(cmd.OutOrStdout(), res); err != nil {
+					return err
+				}
+			} else if _, err := fmt.Fprintln(cmd.OutOrStdout(), res.URL); err != nil {
 				return err
 			}
 			ctx.claimCreatedPR(cmd, res.URL)
@@ -248,5 +253,6 @@ func newPRCreateCommand(ctx *commandContext) *cobra.Command {
 	cmd.Flags().StringVar(&body, "body", "", "Pull request description")
 	cmd.Flags().StringVar(&base, "base", "", "Destination branch (default: the repository's default branch)")
 	cmd.Flags().StringVar(&head, "head", "", "Source branch, already pushed (default: the checked-out branch)")
+	ctx.bindJSON(cmd, &asJSON)
 	return cmd
 }

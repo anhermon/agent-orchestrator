@@ -278,6 +278,27 @@ func TestPRCreatePostsOriginAndBranchAndPrintsURL(t *testing.T) {
 	}
 }
 
+func TestPRCreatePrintsJSONUnderJSONFlag(t *testing.T) {
+	cfg := setReviewEnv(t)
+	srv, _ := reviewServer(t, http.StatusCreated, `{"prNumber":7,"url":"https://bitbucket.org/acme/widgets/pull-requests/7"}`)
+	writeRunFileFor(t, cfg, srv)
+	deps := aliveDeps()
+	deps.CommandOutputInDir = fakeGit("git@bitbucket.org:acme/widgets.git", "feature/x")
+
+	out, errOut, err := executeCLI(t, deps, "pr", "create", "--title", "Add x", "--json")
+	if err != nil {
+		t.Fatalf("unexpected error: %v\nstderr=%s", err, errOut)
+	}
+	var got createPRResponse
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("stdout is not JSON: %q: %v", out, err)
+	}
+	want := createPRResponse{PRNumber: 7, URL: "https://bitbucket.org/acme/widgets/pull-requests/7"}
+	if got != want {
+		t.Fatalf("json = %#v, want %#v", got, want)
+	}
+}
+
 // git applies url.<base>.insteadOf, so `git remote get-url origin` can return
 // the ssh.bitbucket.org form even when the clone was made from git@bitbucket.org.
 func TestPRCreatePostsRewrittenBitbucketSSHOrigin(t *testing.T) {
