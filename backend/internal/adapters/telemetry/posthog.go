@@ -136,6 +136,7 @@ var remoteCommandTokens = map[string]struct{}{
 	"open":             {},
 	"orchestrator":     {},
 	"pane":             {},
+	"post-comments":    {},
 	"post-github":      {},
 	"press":            {},
 	"preview":          {},

@@ -64,6 +64,9 @@ func TestReviewCommandAppliesBestEffortPolicyOffBypass(t *testing.T) {
 	if agent.got.Config.Model != "sonnet-5" {
 		t.Fatalf("launch config model = %q, want sonnet-5", agent.got.Config.Model)
 	}
+	if !contains(agent.got.AllowedTools, "bash(ao review post-comments:*)") {
+		t.Fatalf("allowlist missing ao review post-comments: %#v", agent.got.AllowedTools)
+	}
 	if !contains(agent.got.AllowedTools, "read") || !contains(agent.got.AllowedTools, "bash(ao review submit:*)") {
 		t.Fatalf("allowlist missing read-only review tools: %#v", agent.got.AllowedTools)
 	}

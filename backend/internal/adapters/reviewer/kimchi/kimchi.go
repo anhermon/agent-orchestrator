@@ -44,6 +44,7 @@ var reviewerAllowedTools = []string{
 	"bash(git status:*)",
 	"bash(gh:*)",
 	"bash(ao review submit:*)",
+	"bash(ao review post-comments:*)",
 }
 
 // reviewerDisallowedTools denies common write and exfiltration paths inside

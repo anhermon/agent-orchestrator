@@ -26,13 +26,13 @@ import (
 //     flag position (and abbreviated), so a prefix allow rule would admit
 //     writes. Claude Code's own read-only check approves the plain reads in
 //     default mode and prompts on --output, which AO then denies.
-//   - `ao review submit`: a prefix rule would admit any --session and any
+//   - `ao review submit` and `ao review post-comments`: a prefix rule would admit any --session and any
 //     --reviews file, skipping the worker-session pin the matcher enforces.
 //   - `gh api --method POST .../reviews`: a blanket Bash(gh:*) rule would admit
 //     merges, closes, and arbitrary API mutations that a prefix deny list
 //     cannot enumerate (flag spellings, flag order, graphql).
 //
-// Both submit commands therefore go through the matcher only.
+// All the submit commands therefore go through the matcher only.
 var ReviewerAllowedTools = []string{
 	"Read",
 	"Grep",
@@ -70,9 +70,13 @@ var ReviewerDisallowedTools = []string{
 // anything, and models pick either one for apostrophes in review text.
 const reviewerSubmitJSONLiteral = `'[^']*(?:(?:'\\''|'"'"')[^']*)*'`
 
-// Both transports accept only the same two downstream commands.
+// Both transports accept only the same downstream commands: the GitHub review
+// POST, `ao review submit`, and `ao review post-comments` (Bitbucket inline
+// comments). Each session-bound command captures its worker session.
+const reviewerSessionPattern = `[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*`
 const reviewerSubmitCommand = `(?:` + ports.ReviewPostCommandPattern +
-	`|ao review submit --session (?P<session>[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*) ` + ports.ReviewRunArgsPattern + `)`
+	`|ao review submit --session (?P<session>` + reviewerSessionPattern + `) ` + ports.ReviewRunArgsPattern +
+	`|ao review post-comments --session (?P<commentsession>` + reviewerSessionPattern + `) ` + ports.ReviewPostCommentsArgsPattern + `)`
 
 var reviewerSubmitPipe = regexp.MustCompile(`^printf '%s' ` + reviewerSubmitJSONLiteral + ` \| ` + reviewerSubmitCommand + `$`)
 var reviewerSubmitHeredoc = regexp.MustCompile(`^` + reviewerSubmitCommand + ` <<'` + ports.ReviewSubmitHeredocDelimiter + `'\n(?P<body>(?s:.*\n)?)` + ports.ReviewSubmitHeredocDelimiter + `\n?$`)
@@ -85,8 +89,7 @@ func ReviewerSubmitCommandAllowed(command, workerSessionID string) bool {
 	}
 	command = strings.TrimSpace(command)
 	if m := reviewerSubmitPipe.FindStringSubmatch(command); m != nil {
-		session := m[reviewerSubmitPipe.SubexpIndex("session")]
-		return session == "" || session == workerSessionID
+		return sessionMatches(reviewerSubmitPipe, m, workerSessionID)
 	}
 	m := reviewerSubmitHeredoc.FindStringSubmatch(command)
 	if m == nil {
@@ -98,6 +101,16 @@ func ReviewerSubmitCommandAllowed(command, workerSessionID string) bool {
 			return false
 		}
 	}
-	session := m[reviewerSubmitHeredoc.SubexpIndex("session")]
-	return session == "" || session == workerSessionID
+	return sessionMatches(reviewerSubmitHeredoc, m, workerSessionID)
+}
+
+// sessionMatches pins the captured worker session of a matched command (the
+// GitHub review POST carries none) to the reviewer's worker.
+func sessionMatches(re *regexp.Regexp, m []string, workerSessionID string) bool {
+	for _, name := range []string{"session", "commentsession"} {
+		if session := m[re.SubexpIndex(name)]; session != "" && session != workerSessionID {
+			return false
+		}
+	}
+	return true
 }

@@ -120,6 +120,11 @@ const ReviewEndpointPattern = `repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pulls/\d+/r
 // ReviewPostCommandPattern matches a GitHub review POST with its body on stdin.
 const ReviewPostCommandPattern = `gh api --method POST ` + ReviewEndpointPattern + ` --input - --jq '[.]id'`
 
+// ReviewPostCommentsArgsPattern matches the arguments of `ao review post-comments`
+// after its worker session: the run whose pull request receives the comments.
+// The comments themselves arrive on stdin.
+const ReviewPostCommentsArgsPattern = `--run [A-Za-z0-9_.:-]+`
+
 // ReviewRunArgsPattern matches the arguments for recording one review from stdin.
 const ReviewRunArgsPattern = `--run [A-Za-z0-9_.:-]+ --verdict (?:approved|changes_requested)(?: --review-id [0-9]+)? --body -`
 

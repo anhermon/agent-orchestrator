@@ -172,6 +172,7 @@ func newReviewCommand(ctx *commandContext) *cobra.Command {
 	cmd.AddCommand(newReviewListCommand(ctx))
 	cmd.AddCommand(newReviewSubmitCommand(ctx))
 	cmd.AddCommand(newReviewPostGitHubCommand(ctx))
+	cmd.AddCommand(newReviewPostCommentsCommand(ctx))
 	cmd.AddCommand(newReviewCancelCommand(ctx))
 	cmd.AddCommand(newReviewTriggerCommand(ctx))
 	return cmd
@@ -230,6 +231,88 @@ func newReviewPostGitHubCommand(ctx *commandContext) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&session, "session", "", "Worker session ID for the review run")
+	return cmd
+}
+
+// reviewInlineComment mirrors controllers.ReviewInlineCommentInput.
+type reviewInlineComment struct {
+	Path string `json:"path"`
+	Line int    `json:"line"`
+	Side string `json:"side,omitempty"`
+	Body string `json:"body"`
+}
+
+// postReviewCommentsRequest mirrors controllers.PostReviewCommentsInput.
+type postReviewCommentsRequest struct {
+	RunID    string                `json:"runId"`
+	Body     string                `json:"body,omitempty"`
+	Comments []reviewInlineComment `json:"comments,omitempty"`
+}
+
+func newReviewPostCommentsCommand(ctx *commandContext) *cobra.Command {
+	var session, runID string
+	cmd := &cobra.Command{
+		Use:    "post-comments",
+		Short:  "Post inline review comments on a pull request from JSON on stdin (Bitbucket Cloud)",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			session, runID := strings.TrimSpace(session), strings.TrimSpace(runID)
+			if session == "" {
+				return usageError{errors.New("usage: --session is required")}
+			}
+			if runID == "" {
+				return usageError{errors.New("usage: --run is required")}
+			}
+			var input struct {
+				Body     string                `json:"body"`
+				Comments []reviewInlineComment `json:"comments"`
+			}
+			dec := json.NewDecoder(cmd.InOrStdin())
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&input); err != nil {
+				return usageError{fmt.Errorf("read review comments: %w", err)}
+			}
+			if len(input.Comments) == 0 && strings.TrimSpace(input.Body) == "" {
+				return usageError{errors.New("review comments need at least one comment or a summary body")}
+			}
+			for i := range input.Comments {
+				c := &input.Comments[i]
+				switch {
+				case strings.TrimSpace(c.Path) == "":
+					return usageError{fmt.Errorf("comment %d: path is required", i+1)}
+				case c.Line <= 0:
+					return usageError{fmt.Errorf("comment %d: line must be greater than 0", i+1)}
+				case strings.TrimSpace(c.Body) == "":
+					return usageError{fmt.Errorf("comment %d: body is required", i+1)}
+				}
+				switch c.Side {
+				case "":
+					c.Side = "RIGHT"
+				case "RIGHT", "LEFT":
+				default:
+					return usageError{fmt.Errorf("comment %d: side must be RIGHT or LEFT", i+1)}
+				}
+			}
+			var res struct {
+				Posted int `json:"posted"`
+			}
+			path := "sessions/" + url.PathEscape(session) + "/reviews/comments"
+			req := postReviewCommentsRequest{RunID: runID, Body: input.Body, Comments: input.Comments}
+			if err := ctx.postJSON(cmd.Context(), path, req, &res); err != nil {
+				if errors.Is(err, errDaemonUnavailable) {
+					// The route is not idempotent: the daemon may have posted some
+					// comments before the connection dropped, so never replay it.
+					return fmt.Errorf("%w; the inline comments may or may not have been posted, so check the pull request before resending", err)
+				}
+				return err
+			}
+			_, err := fmt.Fprintf(cmd.OutOrStdout(), "posted %d review comment(s) for %s\n", res.Posted, session)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&session, "session", "", "Worker session id (required)")
+	cmd.Flags().StringVar(&runID, "run", "", "Review run id (required)")
 	return cmd
 }
 
@@ -404,7 +487,7 @@ func (c *commandContext) submitReviewBatch(cmd *cobra.Command, session string, o
 // service accepts an identical completed result idempotently, so replay is safe
 // even when a connection drops after the daemon committed the first request.
 // Validation/API errors still return immediately and are never retried.
-func (c *commandContext) postReviewJSON(ctx context.Context, path string, body submitReviewRequest, out *reviewRunResponse) error {
+func (c *commandContext) postReviewJSON(ctx context.Context, path string, body, out any) error {
 	retryCtx, cancel := context.WithTimeout(ctx, reviewSubmitRetryWindow)
 	defer cancel()
 

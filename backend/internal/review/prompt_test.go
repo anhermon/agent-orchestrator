@@ -135,3 +135,88 @@ func TestCodexReviewChecksRunBeforePosting(t *testing.T) {
 		t.Fatal("Codex review prompt bypasses the run check")
 	}
 }
+
+const bitbucketPRURL = "https://bitbucket.org/acme/widgets/pull-requests/7"
+
+func bitbucketLaunchSpec(harness domain.ReviewerHarness) LaunchSpec {
+	spec := launchSpec()
+	spec.Harness = harness
+	spec.PRURL = bitbucketPRURL
+	spec.ReviewQueue = []ports.ReviewTask{{RunID: "run-1", PRURL: bitbucketPRURL, TargetSHA: "sha1"}}
+	return spec
+}
+
+// GitHub's review API cannot reach Bitbucket, so a Bitbucket task must post its
+// inline findings through the daemon route and never mention gh or GitHub ids.
+func TestBitbucketReviewPromptPostsThroughDaemonForEveryHarness(t *testing.T) {
+	const record = "ao review submit --session mer-1 --run <run-id> --verdict <approved|changes_requested> --body -"
+	const post = "ao review post-comments --session mer-1 --run <run-id>"
+	for _, tc := range []struct {
+		harness domain.ReviewerHarness
+		want    []string
+	}{
+		{domain.ReviewerClaudeCode, []string{post + " <<'AO_REVIEW_EOF'\n{", record + " <<'AO_REVIEW_EOF'\n<your full review markdown>\nAO_REVIEW_EOF", "printf '%s' '<the same text>'"}},
+		{domain.ReviewerKiro, []string{"base64 --decode | " + post, "base64 --decode | " + record}},
+		{domain.ReviewerOpenCodeV2, []string{"base64 --decode | " + post, "base64 --decode | " + record}},
+		{domain.ReviewerCodex, []string{" | " + post, " | " + record}},
+		{domain.ReviewerAider, []string{" | " + post, " | " + record}},
+	} {
+		t.Run(string(tc.harness), func(t *testing.T) {
+			prompt, system := reviewTexts(bitbucketLaunchSpec(tc.harness))
+			for _, want := range append(tc.want,
+				"* 1. "+bitbucketPRURL+" (head commit sha1, run run-1)",
+				"appear in the pull request diff",
+				"never the summary",
+			) {
+				if !strings.Contains(prompt, want) {
+					t.Errorf("prompt missing %q:\n%s", want, prompt)
+				}
+			}
+			for _, bad := range []string{"gh api", "GitHub review ID", "commit_id", "--review-id", "review id"} {
+				if strings.Contains(prompt, bad) {
+					t.Errorf("Bitbucket prompt contains %q:\n%s", bad, prompt)
+				}
+			}
+			if strings.Contains(system, "gh api") {
+				t.Errorf("system prompt mentions gh api:\n%s", system)
+			}
+		})
+	}
+}
+
+// A queue may mix providers: each task gets the text for its own provider and
+// the GitHub text is unchanged.
+func TestMixedProviderQueueGivesEachTaskItsOwnText(t *testing.T) {
+	const githubURL = "https://github.com/o/r/pull/1"
+	spec := launchSpec()
+	spec.ReviewQueue = []ports.ReviewTask{
+		{RunID: "run-1", PRURL: githubURL, TargetSHA: "sha1"},
+		{RunID: "run-2", PRURL: bitbucketPRURL, TargetSHA: "sha2"},
+	}
+	prompt, _ := reviewTexts(spec)
+	githubOnly := launchSpec()
+	githubOnly.ReviewQueue = []ports.ReviewTask{{RunID: "run-1", PRURL: githubURL, TargetSHA: "sha1"}, {RunID: "run-3", PRURL: "https://github.com/o/r/pull/3", TargetSHA: "sha3"}}
+	githubPost, githubRecord, _ := reviewSubmitExamples(githubOnly)
+	for _, want := range []string{
+		githubPost, githubRecord,
+		"--review-id <id-from-step-1>",
+		"* 1. " + githubURL + " (head commit sha1, run run-1)",
+		"* 2. " + bitbucketPRURL + " (head commit sha2, run run-2)",
+		"ao review post-comments --session mer-1 --run <run-id> <<'AO_REVIEW_EOF'",
+		"run-2",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("mixed prompt missing %q:\n%s", want, prompt)
+		}
+	}
+	idx := strings.Index(prompt, "ao review post-comments")
+	if idx < 0 || strings.Contains(prompt[idx:], "gh api") || strings.Contains(prompt[idx:], "--review-id") {
+		t.Errorf("Bitbucket section must not carry GitHub instructions:\n%s", prompt)
+	}
+	if !strings.Contains(prompt[idx:], "do not blindly resend") {
+		t.Errorf("Bitbucket section must warn against blindly resending after a connection error:\n%s", prompt[idx:])
+	}
+	if strings.Contains(prompt[idx:], githubURL) {
+		t.Errorf("Bitbucket section must list only Bitbucket tasks:\n%s", prompt[idx:])
+	}
+}

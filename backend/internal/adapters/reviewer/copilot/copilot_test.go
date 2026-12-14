@@ -163,6 +163,7 @@ func TestReviewPolicyAllowsReviewCommandsAndDeniesWritesAndGitMutations(t *testi
 		"shell(printf:*)",
 		"shell(gh api:*)",
 		"shell(ao review submit:*)",
+		"shell(ao review post-comments:*)",
 	} {
 		if !slices.Contains(allowedTools, want) {
 			t.Errorf("allowed policy missing %q: %#v", want, allowedTools)

@@ -76,7 +76,7 @@ func TestReviewCommandBuildsReadOnlyInteractiveTUI(t *testing.T) {
 	if !slices.Equal(cfg.Tools, []string{"read", "glob", "grep", "shell"}) || slices.Contains(cfg.AllowedTools, "shell") {
 		t.Fatalf("tool policy = tools %#v allowed %#v", cfg.Tools, cfg.AllowedTools)
 	}
-	if !cfg.ToolsSettings.Shell.DenyByDefault || len(cfg.ToolsSettings.Shell.AllowedCommands) != 6 || len(cfg.ToolsSettings.Shell.DeniedCommands) == 0 {
+	if !cfg.ToolsSettings.Shell.DenyByDefault || len(cfg.ToolsSettings.Shell.AllowedCommands) != 7 || len(cfg.ToolsSettings.Shell.DeniedCommands) == 0 {
 		t.Fatalf("shell policy = %+v", cfg.ToolsSettings.Shell)
 	}
 	for _, command := range cfg.ToolsSettings.Shell.AllowedCommands {
@@ -177,6 +177,12 @@ func TestSubmitPolicy(t *testing.T) {
 		"printf '%s' 'e30=' | base64 --decode | gh api --method POST repos/o/r/pulls/1/reviews --input - --jq '.id'": true,
 		"printf '%s' 'b2s=' | base64 -D | ao review submit --session w1 --run r --verdict approved --body -":         true,
 		"printf '%s' 'e30=' | base64 --decode | ao review submit --session w1 --reviews -":                           false,
+		"printf '%s' 'e30=' | base64 --decode | ao review post-comments --session w1 --run run-1":                    true,
+		"printf '%s' 'e30=' | base64 -D | ao review post-comments --session w1 --run run.1:a":                        true,
+		"printf '%s' 'e30=' | base64 --decode | ao review post-comments --session w2 --run run-1":                    false,
+		"printf '%s' 'e30=' | base64 --decode | ao review post-comments --session w1":                                false,
+		"printf '%s' 'e30=' | base64 --decode | ao review post-comments --session w1 --run run-1; id":                false,
+		"printf '%s' 'e30=' | base64 --decode | ao review post-comments --session w1 --run run-1 > f":                false,
 	} {
 		allowed := false
 		for _, pattern := range patterns {

@@ -177,5 +177,6 @@ func shellAllowedCommands(inv ports.ReviewInvocation) []string {
 		`^` + gitPrefix + `show(?: ` + safeArg + `)*(?: --(?: ` + safeArg + `)*)?$`,
 		`^` + base64Pipe + ports.ReviewPostCommandPattern + `$`,
 		`^` + base64Pipe + `ao review submit --session ` + session + ` ` + ports.ReviewRunArgsPattern + `$`,
+		`^` + base64Pipe + `ao review post-comments --session ` + session + ` ` + ports.ReviewPostCommentsArgsPattern + `$`,
 	}
 }

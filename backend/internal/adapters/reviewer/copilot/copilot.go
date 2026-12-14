@@ -21,6 +21,7 @@ var allowedTools = []string{
 	"shell(printf:*)",
 	"shell(gh api:*)",
 	"shell(ao review submit:*)",
+	"shell(ao review post-comments:*)",
 }
 
 var deniedTools = []string{

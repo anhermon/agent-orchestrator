@@ -247,6 +247,11 @@ func TestBashAllowlistCoversPromptRequiredCommands(t *testing.T) {
 			allowed: true,
 		},
 		{
+			name:    "bitbucket inline comments",
+			command: `printf '%s' '{ "body": "x", "comments": [] }' | ao review post-comments --session sess-1 --run run-1`,
+			allowed: true,
+		},
+		{
 			name:    "arbitrary shell command",
 			command: `rm -rf /`,
 			allowed: false,

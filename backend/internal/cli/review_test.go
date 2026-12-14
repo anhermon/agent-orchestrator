@@ -958,3 +958,159 @@ func TestCodexReviewPostGitHubChecksRunBeforeProviderCall(t *testing.T) {
 		})
 	}
 }
+
+func postCommentsDeps(stdin string) Deps {
+	deps := aliveDeps()
+	deps.In = strings.NewReader(stdin)
+	return deps
+}
+
+func TestReviewPostCommentsCommandPostsFindingsAndSummary(t *testing.T) {
+	cfg := setReviewEnv(t)
+	srv, capture := reviewServer(t, http.StatusOK, `{"posted":3}`)
+	writeRunFileFor(t, cfg, srv)
+
+	stdin := `{"body":"needs changes","comments":[{"path":"a.go","line":4,"side":"RIGHT","body":"[P1] nil deref"},{"path":"b.go","line":9,"body":"[P2] leak"}]}`
+	out, errOut, err := executeCLI(t, postCommentsDeps(stdin), "review", "post-comments", "--session", "mer-1", "--run", "run-7")
+	if err != nil {
+		t.Fatalf("unexpected error: %v\nstderr=%s", err, errOut)
+	}
+	if capture.method != http.MethodPost || capture.path != "/api/v1/sessions/mer-1/reviews/comments" {
+		t.Fatalf("request = %s %s", capture.method, capture.path)
+	}
+	var req struct {
+		RunID    string `json:"runId"`
+		Body     string `json:"body"`
+		Comments []struct {
+			Path string `json:"path"`
+			Line int    `json:"line"`
+			Side string `json:"side"`
+			Body string `json:"body"`
+		} `json:"comments"`
+	}
+	if err := json.Unmarshal([]byte(capture.body), &req); err != nil {
+		t.Fatalf("decode body %q: %v", capture.body, err)
+	}
+	if req.RunID != "run-7" || req.Body != "needs changes" || len(req.Comments) != 2 ||
+		req.Comments[0].Path != "a.go" || req.Comments[0].Line != 4 || req.Comments[0].Side != "RIGHT" || req.Comments[0].Body != "[P1] nil deref" ||
+		req.Comments[1].Side != "RIGHT" {
+		t.Fatalf("request = %+v", req)
+	}
+	if !strings.Contains(out, "posted 3 ") {
+		t.Fatalf("stdout = %q, want the posted count", out)
+	}
+}
+
+func TestReviewPostCommentsCommandSummaryOnly(t *testing.T) {
+	cfg := setReviewEnv(t)
+	srv, capture := reviewServer(t, http.StatusOK, `{"posted":1}`)
+	writeRunFileFor(t, cfg, srv)
+
+	if _, errOut, err := executeCLI(t, postCommentsDeps(`{"body":"looks good"}`), "review", "post-comments", "--session", "mer-1", "--run", "run-7"); err != nil {
+		t.Fatalf("unexpected error: %v\nstderr=%s", err, errOut)
+	}
+	if !strings.Contains(capture.body, `"body":"looks good"`) {
+		t.Fatalf("body = %s", capture.body)
+	}
+}
+
+func TestReviewPostCommentsCommandRejectsInvalidInputLocally(t *testing.T) {
+	cfg := setReviewEnv(t)
+	srv, capture := reviewServer(t, http.StatusOK, `{"posted":1}`)
+	writeRunFileFor(t, cfg, srv)
+
+	for name, tc := range map[string]struct {
+		stdin string
+		args  []string
+		want  string
+	}{
+		"not json":       {`not json`, nil, "read review comments"},
+		"empty payload":  {`{}`, nil, "at least one comment or a summary"},
+		"blank summary":  {`{"body":"  "}`, nil, "at least one comment or a summary"},
+		"zero line":      {`{"comments":[{"path":"a.go","line":0,"body":"x"}]}`, nil, "line must be greater than 0"},
+		"negative line":  {`{"comments":[{"path":"a.go","line":-2,"body":"x"}]}`, nil, "line must be greater than 0"},
+		"bad side":       {`{"comments":[{"path":"a.go","line":1,"side":"BOTH","body":"x"}]}`, nil, "side must be RIGHT or LEFT"},
+		"missing path":   {`{"comments":[{"line":1,"body":"x"}]}`, nil, "path is required"},
+		"missing body":   {`{"comments":[{"path":"a.go","line":1}]}`, nil, "body is required"},
+		"unknown field":  {`{"comments":[{"path":"a.go","line":1,"body":"x","lines":2}]}`, nil, "read review comments"},
+		"missing run":    {`{"body":"x"}`, []string{"--session", "mer-1"}, "--run is required"},
+		"missing worker": {`{"body":"x"}`, []string{"--run", "run-7"}, "--session is required"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			args := tc.args
+			if args == nil {
+				args = []string{"--session", "mer-1", "--run", "run-7"}
+			}
+			capture.path = ""
+			_, _, err := executeCLI(t, postCommentsDeps(tc.stdin), append([]string{"review", "post-comments"}, args...)...)
+			if err == nil || ExitCode(err) == 0 || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v (exit %d), want it to contain %q", err, ExitCode(err), tc.want)
+			}
+			if strings.HasSuffix(capture.path, "/reviews/comments") {
+				t.Fatalf("invalid input must not reach the comments route, got %s %s", capture.method, capture.path)
+			}
+		})
+	}
+}
+
+func TestReviewPostCommentsCommandExitsNonZeroAndPrintsTheCauseOnServerFailure(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+		want   []string
+	}{
+		"partial post":  {http.StatusInternalServerError, `{"message":"Review operation failed: 2 of 3 comments already posted: bitbucket returned 503","code":"REVIEW_OPERATION_FAILED","requestId":"req-9"}`, []string{"REVIEW_OPERATION_FAILED", "2 of 3 comments already posted"}},
+		"line rejected": {http.StatusUnprocessableEntity, `{"message":"line 4 of a.go is not in the diff","code":"REVIEW_INVALID","requestId":"req-10"}`, []string{"REVIEW_INVALID", "not in the diff"}},
+		"unsupported":   {http.StatusNotImplemented, `{"message":"inline comments are not supported for this provider","code":"REVIEW_INLINE_COMMENTS_UNSUPPORTED","requestId":"req-11"}`, []string{"REVIEW_INLINE_COMMENTS_UNSUPPORTED"}},
+		"run not found": {http.StatusNotFound, `{"message":"review run not found","code":"REVIEW_NOT_FOUND","requestId":"req-12"}`, []string{"REVIEW_NOT_FOUND"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := setReviewEnv(t)
+			srv, _ := reviewServer(t, tc.status, tc.body)
+			writeRunFileFor(t, cfg, srv)
+
+			_, _, err := executeCLI(t, postCommentsDeps(`{"comments":[{"path":"a.go","line":4,"body":"x"}]}`), "review", "post-comments", "--session", "mer-1", "--run", "run-7")
+			if err == nil || ExitCode(err) == 0 {
+				t.Fatalf("err = %v, want a non-zero exit", err)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("err = %q, want %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestReviewPostCommentsCommandDoesNotRetryTransportFailure(t *testing.T) {
+	cfg := setReviewEnv(t)
+	srv, _ := reviewServer(t, http.StatusOK, `{}`)
+	writeRunFileFor(t, cfg, srv)
+
+	var bodies []string
+	deps := postCommentsDeps(`{"comments":[{"path":"a.go","line":4,"body":"x"}]}`)
+	deps.Sleep = func(time.Duration) {}
+	deps.HTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/api/v1/sessions/mer-1/reviews/comments" {
+			return &http.Response{StatusCode: http.StatusNoContent, Header: make(http.Header), Body: http.NoBody}, nil
+		}
+		raw, err := io.ReadAll(req.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bodies = append(bodies, string(raw))
+		return nil, io.ErrUnexpectedEOF
+	})}
+	_, _, err := executeCLI(t, deps, "review", "post-comments", "--session", "mer-1", "--run", "run-7")
+	if err == nil || ExitCode(err) == 0 {
+		t.Fatalf("err = %v, want a non-zero exit", err)
+	}
+	if len(bodies) != 1 {
+		t.Fatalf("daemon received %d requests, want exactly 1", len(bodies))
+	}
+	for _, want := range []string{"may or may not have been posted", "check the pull request before resending"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("err = %q, want %q", err, want)
+		}
+	}
+}

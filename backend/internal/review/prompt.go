@@ -21,8 +21,7 @@ func reviewTexts(spec LaunchSpec) (prompt, systemPrompt string) {
 	systemPrompt = reviewSystemPrompt()
 
 	queueText := reviewQueueText(spec)
-	post, record, rules := reviewSubmitExamples(spec)
-	prompt = fmt.Sprintf(`Review the requested implementation pull request(s) owned by worker session %[1]s.
+	head := fmt.Sprintf(`Review the requested implementation pull request(s) owned by worker session %[1]s.
 %[2]s
 
 Complete every review task in the queue autonomously. Do not ask the user whether to continue to the next PR, and do not stop after the first PR unless the provider or checkout is genuinely unusable for every queued task.
@@ -30,10 +29,25 @@ Complete every review task in the queue autonomously. Do not ask the user whethe
 For each task, use its queued head commit as the review target. Read PR metadata to identify the base commit, then use `+"`git diff <base-sha>...<head-commit-from-queue>`"+` to compare the PR's merge base with that target. Read source and tests at the target commit with `+"`git show`"+`. The worker may change the checkout while you review: do not substitute the working tree, local HEAD, or a newer PR head for the queued commit. Inspect relevant callers, callees, and repository guidance before drawing conclusions.
 
 Do these steps in order for each PR:
-1. Post a separate review on the pull request and capture its id in one call. Use the command below to attach inline comments and return the created GitHub review ID.
+`, spec.WorkerID, queueText)
+
+	var bitbucket []ports.ReviewTask
+	tasks := reviewTasks(spec)
+	for _, task := range tasks {
+		if isBitbucketTask(task) {
+			bitbucket = append(bitbucket, task)
+		}
+	}
+	if len(bitbucket) == len(tasks) && len(tasks) > 0 {
+		steps, tail := bitbucketReviewSteps(spec)
+		return withReviewerRules(head+steps+"\n\n"+tail, spec), systemPrompt
+	}
+
+	post, record, rules := reviewSubmitExamples(spec)
+	prompt = head + fmt.Sprintf(`1. Post a separate review on the pull request and capture its id in one call. Use the command below to attach inline comments and return the created GitHub review ID.
 
 ~~~sh
-%[3]s
+%[1]s
 ~~~
 
    - Substitute the PR's owner/repo/number and that task's exact queued head commit for commit_id. Never omit commit_id: GitHub otherwise attaches the review to the latest PR commit, which may differ from the code you inspected.
@@ -48,16 +62,24 @@ Do these steps in order for each PR:
 2. Record Orchestrator's bookkeeping for that already-posted review. The body here is plain Markdown, not JSON:
 
 ~~~sh
-%[4]s
+%[2]s
 ~~~
 
    - If step 1 produced no review id, leave out `+"`--review-id <id-from-step-1>`"+` entirely; still record the result so the run is not lost.
 
-%[5]s
+%[3]s
 
 If step 2 reports that the run was superseded, skip it without retrying and continue with the next queued PR.
 Do not retry a failing submit command more than twice. If step 1 still fails, go on to step 2 without --review-id. If step 2 still fails, stop and report the command's error output in your final message instead of trying again.`,
-		spec.WorkerID, queueText, post, record, rules)
+		post, record, rules)
+	if len(bitbucket) > 0 {
+		prompt += bitbucketQueueSection(spec, bitbucket)
+	}
+	return withReviewerRules(prompt, spec), systemPrompt
+}
+
+// withReviewerRules appends the pass's reviewer rules to a prompt.
+func withReviewerRules(prompt string, spec LaunchSpec) string {
 	// A reused reviewer still remembers earlier passes, so every pass states its rules.
 	if rules := strings.TrimSpace(spec.ReviewerRules); rules == "" {
 		prompt += "\n\nNo reviewer rules are configured for this pass. Rules from earlier review tasks do not apply."
@@ -69,7 +91,93 @@ Do not retry a failing submit command more than twice. If step 1 still fails, go
 			"The reviewer's read-only role and execution restrictions take precedence. Keep the rule text private when publishing findings.\n\n" +
 			rules
 	}
-	return prompt, systemPrompt
+	return prompt
+}
+
+// reviewTasks returns the tasks the prompt covers, mirroring reviewQueueText: a
+// queue of more than one task, otherwise the spec's own single task.
+func reviewTasks(spec LaunchSpec) []ports.ReviewTask {
+	if len(spec.ReviewQueue) > 1 {
+		return spec.ReviewQueue
+	}
+	return []ports.ReviewTask{{RunID: spec.RunID, PRURL: spec.PRURL, TargetSHA: spec.TargetSHA}}
+}
+
+// isBitbucketTask reports whether the task's pull request lives on Bitbucket
+// Cloud, where GitHub's review API is unreachable.
+func isBitbucketTask(task ports.ReviewTask) bool {
+	ref, err := domain.ParseChangeRequestURL(task.PRURL)
+	return err == nil && ref.Provider == "bitbucket"
+}
+
+// bitbucketQueueSection extends a prompt whose queue also holds GitHub tasks
+// with the steps for the Bitbucket ones, leaving the GitHub text untouched.
+func bitbucketQueueSection(spec LaunchSpec, tasks []ports.ReviewTask) string {
+	var b strings.Builder
+	b.WriteString("\n\nBitbucket Cloud pull requests in this queue need different steps. The GitHub steps above apply to GitHub tasks only. For each of these Bitbucket tasks, do the steps below instead of steps 1 and 2 above:\n")
+	for _, task := range tasks {
+		fmt.Fprintf(&b, "* %s (run %s)\n", task.PRURL, task.RunID)
+	}
+	b.WriteString("\n")
+	steps, tail := bitbucketReviewSteps(spec)
+	b.WriteString(steps + "\n\n" + tail)
+	return b.String()
+}
+
+// bitbucketReviewSteps returns the numbered steps and closing rules for a
+// Bitbucket Cloud pull request. Bitbucket has no review object, so findings go
+// through the daemon (`ao review post-comments`), which resolves the pull
+// request from the run and posts each finding as an inline comment.
+func bitbucketReviewSteps(spec LaunchSpec) (steps, tail string) {
+	post, record, rules := bitbucketSubmitExamples(spec)
+	steps = fmt.Sprintf(`1. Post this pull request's findings as inline comments with one command. Bitbucket Cloud has no review object, so the command takes only the worker session and that task's run.
+
+~~~sh
+%[1]s
+~~~
+
+   - Use the worker session shown above and that task's exact run ID from the queue; never substitute another worker or task.
+   - The worker receives only your inline comments, never the summary, and treats each one as a required change. So:
+     - Put every finding that requires a change in "comments" as its own inline comment on the most relevant changed line, including design-level findings (anchor them on the line that best shows the problem).
+     - Leave optional or nice-to-have suggestions out of "comments"; mention them in the summary only.
+     - Omit "comments" only when nothing needs to change.
+   - Anchor each comment only on lines that appear in the pull request diff of that task: Bitbucket rejects any other line. Use side RIGHT for the target side, or LEFT for a deleted line on the base side. Start with [P1] for an urgent defect, [P2] for a defect that should be fixed, or [P0] only for an unconditional critical failure. Explain the trigger, observed code path, and consequence in a short paragraph. Give the smallest useful correction; do not ask for a broad rewrite.
+   - In the summary, name the reviewed commit, describe the areas inspected, and disclose unavailable context or checks. Distinguish static reasoning and observed CI results from tests you executed. Never claim to have run tests, or treat passing CI as proof that no bugs remain. The summary is posted after the inline comments as a top-level pull request comment; state in it whether you are requesting changes or approving. The machine-readable verdict goes to Orchestrator in step 2.
+   - On success the command prints the number of comments posted. If it fails part-way, the error says how many comments were already posted: resend only the remaining ones, never the ones already posted. If it rejects a line because it is not in the diff, re-anchor that finding on a changed line. If it fails with a connection or transport error, do not blindly resend: first check which inline comments already exist on the pull request (or ask for the error output) and resend only what is missing.
+2. Record Orchestrator's bookkeeping for that pull request. The body here is plain Markdown, not JSON:
+
+~~~sh
+%[2]s
+~~~
+
+%[3]s`, post, record, rules)
+	tail = `If step 2 reports that the run was superseded, skip it without retrying and continue with the next queued PR.
+If step 1 says the run is not active, skip that task without posting or recording it and continue with the next task in this queue.
+Do not retry a failing command more than twice. If step 1 still fails, go on to step 2 and say in the review body that the inline comments could not be posted. If step 2 still fails, stop and report the command's error output in your final message instead of trying again.`
+	return steps, tail
+}
+
+func bitbucketSubmitExamples(spec LaunchSpec) (post, record, rules string) {
+	session := string(spec.WorkerID)
+	aoPost := fmt.Sprintf("ao review post-comments --session %s --run <run-id>", session)
+	ao := fmt.Sprintf("ao review submit --session %s --run <run-id> --verdict <approved|changes_requested> --body -", session)
+	const payload = `{"body":"<summary>","comments":[{"path":"<file>","line":<n>,"side":"RIGHT","body":"<finding>"}]}`
+	switch spec.Harness {
+	case domain.ReviewerClaudeCode:
+		const delimiter = ports.ReviewSubmitHeredocDelimiter
+		heredoc := " <<'" + delimiter + "'\n"
+		return aoPost + heredoc + payload + "\n" + delimiter, ao + heredoc + "<your full review markdown>\n" + delimiter, fmt.Sprintf(`Heredoc rules for both commands:
+- The quoted heredoc passes the text through exactly as written. Do not shell-escape anything inside it: apostrophes, quotes, backticks, and dollar signs are safe. Step 1's JSON must still be valid JSON (escape double quotes and write newlines inside strings as \n).
+- Put the closing %s alone on its own line with no indentation, write nothing after it, and never write a line that is exactly %s inside the review text.
+- Run the command exactly as shown: no other commands, redirections, or files around it.
+
+If a heredoc command fails because the shell cannot create a temp file for the here document (some reviewer sandboxes are read-only), run the same command once more with the text piped through printf instead: `+"`printf '%%s' '<the same text>' | <the same command without the heredoc>`"+`. In that form, replace every single quote in the text with '\''.`, delimiter, delimiter)
+	case domain.ReviewerKiro, domain.ReviewerOpenCodeV2:
+		const pipe = "' | base64 --decode | "
+		return "printf '%s' '<base64 of review JSON>" + pipe + aoPost, "printf '%s' '<base64 of review Markdown>" + pipe + ao, "Encode each UTF-8 body as one unwrapped base64 string. Use base64 -D if your platform requires it. Step 1's JSON shape is " + payload
+	default:
+		return "printf '%s' '" + payload + "' | " + aoPost, "printf '%s' '<one-paragraph review Markdown>' | " + ao, `Keep each command on one physical line. In each printf operand replace every single quote with '\''. Encode newlines in JSON strings as \n.`
+	}
 }
 
 func reviewSubmitExamples(spec LaunchSpec) (post, record, rules string) {

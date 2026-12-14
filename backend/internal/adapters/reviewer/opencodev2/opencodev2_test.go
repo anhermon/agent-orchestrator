@@ -103,6 +103,7 @@ func TestReviewCommandAppliesFinalReadOnlyAgentPermissions(t *testing.T) {
 		"base64 -D",
 		"printf '%s' '{ \"reviews\": [] }'",
 		"ao review submit --session ao-1 --run run-1 --verdict approved --body -",
+		"ao review post-comments --session ao-1 --run run-1",
 	} {
 		if permissionEffect(agent.Permissions, "shell", command) != "allow" {
 			t.Errorf("allowed shell command %q was denied", command)
@@ -112,6 +113,14 @@ func TestReviewCommandAppliesFinalReadOnlyAgentPermissions(t *testing.T) {
 		"gh api --method POST repos/o/r/pulls/1/reviews --input -",
 		"gh api --method POST repos/o/r/pulls/1/reviews --input - --jq '.id'",
 		"ao review post-github --extra",
+		"ao review post-comments --session ao-1 --run run-1 > f",
+		"ao review post-comments --session ao-1 --run run-1 < f",
+		"ao review post-comments --session ao-1 --run run-1 | sh",
+		"ao review post-comments --session ao-1 --run run-1; touch f",
+		"ao review post-comments --session ao-1 --run run-1 && touch f",
+		"ao review post-comments --session ao-1 --run run-1 `id`",
+		"ao review post-comments --session ao-1 --run $(id)",
+		"ao review trigger --session ao-1",
 		"gh api --method POST repos/o/r/pulls/1 --preview sample/reviews --input - --jq '.id'",
 		"gh api --method POST repos/o/r/pulls/1/extra/path/reviews --input - --jq '.id'",
 

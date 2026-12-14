@@ -165,6 +165,13 @@ func TestBashPolicyAllowsEveryParsedReportingPipelineStage(t *testing.T) {
 			},
 		},
 		{
+			name: "Bitbucket inline comments",
+			stages: []string{
+				`printf '%s' '{ "body": "x", "comments": [] }'`,
+				`ao review post-comments --session sess-1 --run run-1`,
+			},
+		},
+		{
 			name: "AO bookkeeping",
 			stages: []string{
 				`printf '%s' '{ "reviews": [] }'`,
