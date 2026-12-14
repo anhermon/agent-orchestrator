@@ -190,3 +190,23 @@ func TestFindBranchPRsLooksInWorkspaceChildRepositories(t *testing.T) {
 		t.Fatalf("err = %v, want the failed child repository named", err)
 	}
 }
+
+// A Bitbucket project's branch lookup reports the PR by its canonical URL.
+func TestFindBranchPRsFindsABitbucketPR(t *testing.T) {
+	st := newFakeStore()
+	st.sessions["demo-1"] = domain.SessionRecord{ID: "demo-1", ProjectID: "demo", Kind: domain.KindWorker, Metadata: domain.SessionMetadata{Branch: "feature/x"}}
+	st.projects["demo"] = domain.ProjectRecord{ID: "demo", RepoOriginURL: "git@bitbucket.org:acme/widgets.git"}
+	scm := &branchListSCM{signedIn: alice(), pulls: []ports.SCMPRObservation{
+		{HTMLURL: "https://bitbucket.org/acme/widgets/pull-requests/7", SourceBranch: "feature/x", HeadRepo: "acme/widgets", BaseRepo: "acme/widgets", Author: "alice"},
+	}}
+	found, err := NewWithDeps(Deps{Store: st, SCM: scm}).FindBranchPRs(context.Background(), "demo-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(found.Own, ",") != "https://bitbucket.org/acme/widgets/pull-requests/7" || len(found.OtherAuthor) != 0 {
+		t.Fatalf("found = %+v, want the bitbucket PR in the own list", found)
+	}
+	if scm.repo.Provider != "bitbucket" || scm.repo.Repo != "acme/widgets" || scm.branch != "feature/x" {
+		t.Fatalf("listed %+v branch %q, want the bitbucket repo filtered to the session branch", scm.repo, scm.branch)
+	}
+}

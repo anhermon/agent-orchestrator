@@ -133,6 +133,7 @@ func (m *Provider) FetchPullRequests(ctx context.Context, refs []ports.SCMPRRef)
 					Host:     ir.ref.Repo.Host,
 					Repo:     repoFullNameFromRef(ir.ref.Repo),
 					PR:       ports.SCMPRObservation{Number: ir.ref.Number, URL: ir.ref.URL},
+					Error:    errors.Errorf("%s provider is not configured (check that its credentials are set for the daemon): %w", key, err),
 				}
 			}
 			continue

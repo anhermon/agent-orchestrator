@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -127,5 +128,27 @@ func TestPullRequestAliasKeyBitbucket(t *testing.T) {
 	}
 	if got := pullRequestAliasKey(u, 13, "", "", ""); got != "" {
 		t.Fatalf("mismatched number key = %q", got)
+	}
+}
+
+// A failed provider fetch reports why it failed, so the caller can tell a
+// rejected credential from an outage.
+func TestClaimPRKeepsTheProviderErrorWhenTheFetchFails(t *testing.T) {
+	st := newFakeStore()
+	st.sessions["demo-1"] = domain.SessionRecord{ID: "demo-1", ProjectID: "demo", Kind: domain.KindWorker, Metadata: domain.SessionMetadata{WorkspacePath: "/ws"}}
+	st.projects["demo"] = domain.ProjectRecord{ID: "demo", RepoOriginURL: "git@bitbucket.org:acme/widgets.git"}
+	scm := fakeSCM{obs: ports.SCMObservation{
+		Fetched: false,
+		PR:      ports.SCMPRObservation{Number: 7, URL: "https://bitbucket.org/acme/widgets/pull-requests/7"},
+		Error:   errors.New("403 forbidden"),
+	}}
+	svc := NewWithDeps(Deps{Store: st, SCM: scm, PRClaimer: &fakePRClaimer{}})
+
+	_, err := svc.ClaimPR(context.Background(), "demo-1", "https://bitbucket.org/acme/widgets/pull-requests/7", ClaimPROptions{})
+	if !errors.Is(err, ErrSCMUnavailable) {
+		t.Fatalf("error = %v, want ErrSCMUnavailable", err)
+	}
+	if !strings.Contains(err.Error(), "403 forbidden") {
+		t.Fatalf("error = %q, want the provider's cause", err)
 	}
 }

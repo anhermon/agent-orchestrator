@@ -57,6 +57,43 @@ func (p *Provider) ListPRsByRepo(ctx context.Context, repo ports.SCMRepo, update
 	return result, nil
 }
 
+// The multi provider and the session service find a worker's PR by branch only
+// through providers that implement this method.
+var _ interface {
+	ListOpenPRsByBranch(ctx context.Context, repo ports.SCMRepo, branch string) ([]ports.SCMPRObservation, error)
+} = (*Provider)(nil)
+
+// ListOpenPRsByBranch lists the open pull requests whose source branch is
+// branch, following next links. Bitbucket filters by branch on the server, so
+// a repository's other PRs are never paged through. A PR from a fork is
+// returned with its fork HeadRepo; the caller drops it by comparing head and
+// base repositories, as it does for GitHub.
+func (p *Provider) ListOpenPRsByBranch(ctx context.Context, repo ports.SCMRepo, branch string) ([]ports.SCMPRObservation, error) {
+	q := url.Values{
+		"state":   {prStateOpen},
+		"q":       {fmt.Sprintf(`source.branch.name="%s"`, bbQueryString(branch))},
+		"pagelen": {listPageLen},
+	}
+	var result []ports.SCMPRObservation
+	err := p.client.paginate(ctx, repoAPIPath(repo)+"/pullrequests", q, func(raw jsonRaw) error {
+		var pr bbPullRequest
+		if err := unmarshal(raw, &pr); err != nil {
+			return fmt.Errorf("bitbucket scm: decode branch PR list entry: %w", err)
+		}
+		result = append(result, prToObservation(repo, &pr))
+		return nil
+	})
+	if err != nil {
+		return nil, notFound(err)
+	}
+	return result, nil
+}
+
+// bbQueryString escapes s for use inside a double-quoted Bitbucket query value.
+func bbQueryString(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s)
+}
+
 // FetchPullRequests fetches PR, CI, review and mergeability facts for refs. The
 // result is positionally aligned with refs. A failure on one ref (missing PR,
 // rate limit, 5xx) becomes a Fetched=false placeholder carrying Error and does

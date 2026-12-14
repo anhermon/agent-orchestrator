@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -727,5 +728,34 @@ func TestListOpenPRsByBranchDelegatesOrReportsUnsupported(t *testing.T) {
 	}
 	if _, err := m.ListOpenPRsByBranch(context.Background(), ports.SCMRepo{Provider: "gitlab"}, "feat/x"); !errors.Is(err, ports.ErrSCMUnsupported) {
 		t.Fatalf("err = %v, want ErrSCMUnsupported for a provider without branch listing", err)
+	}
+}
+
+// A provider that is not configured fails its refs with an error saying so,
+// not a bare Fetched=false placeholder.
+func TestFetchPullRequestsUnconfiguredProviderCarriesError(t *testing.T) {
+	m := New(NamedProvider{Key: "github", Provider: &fakeProvider{key: "github"}})
+	refs := []ports.SCMPRRef{
+		{Repo: ports.SCMRepo{Provider: "bitbucket", Host: "bitbucket.org", Owner: "acme", Name: "widgets", Repo: "acme/widgets"}, Number: 7},
+	}
+	obs, _ := m.FetchPullRequests(context.Background(), refs)
+	if obs[0].Fetched {
+		t.Fatal("obs[0].Fetched = true, want false for an unconfigured provider")
+	}
+	if obs[0].Error == nil || !strings.Contains(obs[0].Error.Error(), "bitbucket provider is not configured") {
+		t.Fatalf("obs[0].Error = %v, want it to say the bitbucket provider is not configured", obs[0].Error)
+	}
+}
+
+func TestListOpenPRsByBranchRoutesToBitbucket(t *testing.T) {
+	bb := &branchListingProvider{fakeProvider: fakeProvider{key: "bitbucket"}}
+	m := New(NamedProvider{Key: "bitbucket", Provider: bb})
+
+	prs, err := m.ListOpenPRsByBranch(context.Background(), ports.SCMRepo{Provider: "bitbucket", Repo: "acme/widgets"}, "feature/x")
+	if errors.Is(err, ports.ErrSCMUnsupported) {
+		t.Fatalf("err = %v, want bitbucket branch listing to be supported", err)
+	}
+	if err != nil || len(prs) != 1 || bb.branch != "feature/x" {
+		t.Fatalf("prs=%+v err=%v branch=%q, want delegation to bitbucket", prs, err, bb.branch)
 	}
 }

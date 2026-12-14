@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -82,5 +83,19 @@ func TestReviewPRRefresherKeepsBranchPRAuthorship(t *testing.T) {
 	found, err := reviewPRRefresher{sessions: &fakeClaimer{}}.FindBranchPRs(context.Background(), "mer-1")
 	if err != nil || strings.Join(found.Own, ",") != "own" || strings.Join(found.OtherAuthor, ",") != "other" {
 		t.Fatalf("found = %+v err = %v, want own and other-author PRs kept apart", found, err)
+	}
+}
+
+// The trigger error names why the provider fetch failed, so a rejected
+// credential is not reported as a transient outage.
+func TestReviewPRRefresherKeepsTheFetchCause(t *testing.T) {
+	cause := errors.New("403 forbidden")
+	claimer := &fakeClaimer{err: fmt.Errorf("%w: %w", sessionsvc.ErrSCMUnavailable, cause)}
+	err := reviewPRRefresher{sessions: claimer}.RefreshPR(context.Background(), "mer-1", "https://bitbucket.org/acme/widgets/pull-requests/7")
+	if !errors.Is(err, reviewcore.ErrInvalid) {
+		t.Fatalf("err = %v, want reviewcore.ErrInvalid", err)
+	}
+	if !strings.Contains(err.Error(), "403 forbidden") {
+		t.Fatalf("err = %q, want the provider's cause", err)
 	}
 }
