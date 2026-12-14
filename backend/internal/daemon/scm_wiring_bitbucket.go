@@ -27,6 +27,10 @@ var bitbucketCredentialEnvVars = []string{
 	"BITBUCKET_USERNAME", "BITBUCKET_API_TOKEN",
 }
 
+// bitbucketKeychainSource is the last link of the credential chain. It is a
+// variable so tests can stand in for the macOS Keychain.
+var bitbucketKeychainSource scmbitbucket.CredentialSource = scmbitbucket.KeychainCredentialSource{Service: "ao-bitbucket"}
+
 // bitbucketSCMProbe memoizes the credential probe so the keychain is consulted
 // at most once per daemon process, however many construction sites ask.
 type bitbucketSCMProbe struct {
@@ -61,7 +65,7 @@ func probeBitbucketSCMProvider(logger *slog.Logger) (*scmbitbucket.Provider, err
 			UserVars:  []string{"BITBUCKET_USERNAME"},
 			TokenVars: []string{"BITBUCKET_API_TOKEN"},
 		},
-		scmbitbucket.KeychainCredentialSource{Service: "ao-bitbucket"},
+		bitbucketKeychainSource,
 	}
 	p, err := scmbitbucket.NewProvider(scmbitbucket.ProviderOptions{Credentials: creds, Logger: logger})
 	if err != nil {

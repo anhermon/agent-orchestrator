@@ -104,6 +104,20 @@ func TestSCMWiring_BitbucketRegisteredWhenCredentialsSet(t *testing.T) {
 	}
 }
 
+// A desktop-launched daemon has no username env var: the keychain source
+// alone must be enough to register Bitbucket.
+func TestSCMWiring_BitbucketRegisteredFromKeychainWithoutEnvUsername(t *testing.T) {
+	clearBitbucketEnv(t)
+	prev := bitbucketKeychainSource
+	bitbucketKeychainSource = scmbitbucket.StaticCredentialSource{Username: "acme-user", Token: "tok-123"}
+	t.Cleanup(func() { bitbucketKeychainSource = prev })
+
+	p, err := newBitbucketSCMProvider(slog.Default())
+	if err != nil || p == nil {
+		t.Fatalf("provider = %v, err = %v, want a registered provider", p, err)
+	}
+}
+
 func TestSCMWiring_BitbucketMergerRegisteredWhenCredentialsSet(t *testing.T) {
 	clearBitbucketEnv(t)
 	t.Setenv("BITBUCKET_USERNAME", "u")

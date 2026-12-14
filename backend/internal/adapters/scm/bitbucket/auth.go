@@ -92,8 +92,9 @@ func firstEnv(names []string) string {
 
 // KeychainCredentialSource reads the token from a macOS Keychain generic
 // password (service Service, account = username). The username comes from the
-// AO_BITBUCKET_USERNAME / BITBUCKET_USERNAME env vars because the Keychain
-// lookup is keyed by it.
+// AO_BITBUCKET_USERNAME / BITBUCKET_USERNAME env vars when set; otherwise it is
+// the account name of the Keychain item itself, read from the item's
+// attributes (never its secret).
 type KeychainCredentialSource struct {
 	Service string
 
@@ -106,10 +107,6 @@ type KeychainCredentialSource struct {
 // macOS, item missing, access denied) yields ErrNoCredentials so the source
 // is silently skipped.
 func (s KeychainCredentialSource) Credentials(ctx context.Context) (Credentials, error) {
-	user := firstEnv(defaultUserVars)
-	if user == "" {
-		return Credentials{}, ErrNoCredentials
-	}
 	service := s.Service
 	if service == "" {
 		service = defaultKeychainService
@@ -117,6 +114,18 @@ func (s KeychainCredentialSource) Credentials(ctx context.Context) (Credentials,
 	run := s.run
 	if run == nil {
 		run = runCommand
+	}
+	user := firstEnv(defaultUserVars)
+	if user == "" {
+		// Without -w, security prints the item's attributes and not its secret.
+		attrs, err := run(ctx, "security", "find-generic-password", "-s", service)
+		if err != nil {
+			return Credentials{}, ErrNoCredentials
+		}
+		user = parseKeychainAccount(string(attrs))
+		if user == "" {
+			return Credentials{}, ErrNoCredentials
+		}
 	}
 	out, err := run(ctx, "security", "find-generic-password", "-s", service, "-a", user, "-w")
 	if err != nil {
@@ -127,6 +136,34 @@ func (s KeychainCredentialSource) Credentials(ctx context.Context) (Credentials,
 		return Credentials{}, ErrNoCredentials
 	}
 	return Credentials{Username: user, Token: token}, nil
+}
+
+// parseKeychainAccount extracts the account from the attribute listing of
+// `security find-generic-password`. It understands `"acct"<blob>="name"` and
+// the hex form `"acct"<blob>=0x... "name"` used for non-ASCII values, and
+// returns "" for <NULL>, an empty value, a hex value without trailing text, or
+// a missing line.
+func parseKeychainAccount(attrs string) string {
+	for _, line := range strings.Split(attrs, "\n") {
+		line = strings.TrimSpace(line)
+		rest, ok := strings.CutPrefix(line, `"acct"<blob>=`)
+		if !ok {
+			continue
+		}
+		rest = strings.TrimSpace(rest)
+		if strings.HasPrefix(rest, "0x") {
+			i := strings.Index(rest, `"`)
+			if i < 0 {
+				return ""
+			}
+			rest = rest[i:]
+		}
+		if len(rest) < 2 || rest[0] != '"' || rest[len(rest)-1] != '"' {
+			return ""
+		}
+		return strings.TrimSpace(rest[1 : len(rest)-1])
+	}
+	return ""
 }
 
 func runCommand(ctx context.Context, name string, args ...string) ([]byte, error) {

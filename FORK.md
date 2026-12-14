@@ -37,8 +37,9 @@ Credentials only; there is no config file entry. Restart the daemon after changi
 - Environment variables, first complete pair wins: `AO_BITBUCKET_USERNAME` with
   `AO_BITBUCKET_API_TOKEN`, then `BITBUCKET_USERNAME` with `BITBUCKET_API_TOKEN`.
 - macOS Keychain, tried after env: service `ao-bitbucket`, account = the username
-  (`security add-generic-password -s ao-bitbucket -a <username> -w`). The username must
-  still be in the daemon's environment.
+  (`security add-generic-password -s ao-bitbucket -a <username> -w`). Without a username
+  env var, the account name of the `ao-bitbucket` item is used as the username; the env
+  vars take precedence when set.
 - Nothing configured is silent (Debug log, provider not registered). A half-set
   configuration logs the Warn `scm provider disabled: setup failed`; a rejected token
   logs `no usable token`.

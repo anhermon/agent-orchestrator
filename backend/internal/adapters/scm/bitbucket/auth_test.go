@@ -3,6 +3,7 @@ package bitbucket
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 )
 
@@ -114,14 +115,125 @@ func TestKeychainCredentialSourceFailures(t *testing.T) {
 	if _, err := (KeychainCredentialSource{Service: "ao-bitbucket", run: fail}).Credentials(context.Background()); !errors.Is(err, ErrNoCredentials) {
 		t.Fatalf("lookup failure: err=%v, want ErrNoCredentials", err)
 	}
+}
+
+// keychainAttrs renders the attribute listing `security find-generic-password`
+// prints without -w, with the given acct line.
+func keychainAttrs(acctLine string) []byte {
+	return []byte("keychain: \"/login.keychain-db\"\nclass: \"genp\"\nattributes:\n    " +
+		acctLine + "\n    \"svce\"<blob>=\"ao-bitbucket\"\n")
+}
+
+// scriptedSecurity fakes the security CLI: attrs answers the discovery call
+// (no -w), token answers the token call (-a <account> -w). It records every
+// call and fails the test if the discovery call carries -w.
+func scriptedSecurity(t *testing.T, attrs []byte, attrsErr error, token string, tokenErr error) (func(context.Context, string, ...string) ([]byte, error), *[][]string) {
+	t.Helper()
+	var calls [][]string
+	return func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name != "security" {
+			t.Fatalf("ran %q, want security", name)
+		}
+		calls = append(calls, args)
+		hasW := false
+		for _, a := range args {
+			if a == "-w" {
+				hasW = true
+			}
+		}
+		if !hasW {
+			if len(args) != 3 || args[0] != "find-generic-password" || args[1] != "-s" || args[2] != "ao-bitbucket" {
+				t.Fatalf("discovery args=%v, want [find-generic-password -s ao-bitbucket]", args)
+			}
+			return attrs, attrsErr
+		}
+		want := []string{"find-generic-password", "-s", "ao-bitbucket", "-a", "acme-user", "-w"}
+		if !reflect.DeepEqual(args, want) {
+			t.Fatalf("token args=%v, want %v", args, want)
+		}
+		return []byte(token), tokenErr
+	}, &calls
+}
+
+func clearBitbucketUsernameEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("AO_BITBUCKET_USERNAME", "")
 	t.Setenv("BITBUCKET_USERNAME", "")
-	called := false
-	noUser := KeychainCredentialSource{Service: "ao-bitbucket", run: func(context.Context, string, ...string) ([]byte, error) {
-		called = true
-		return []byte("x"), nil
+}
+
+func TestKeychainSourceDiscoversTheAccountWhenNoUsernameEnv(t *testing.T) {
+	clearBitbucketUsernameEnv(t)
+	run, calls := scriptedSecurity(t, keychainAttrs(`"acct"<blob>="acme-user"`), nil, "tok-123\n", nil)
+	creds, err := KeychainCredentialSource{Service: "ao-bitbucket", run: run}.Credentials(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if creds.Username != "acme-user" || creds.Token != "tok-123" {
+		t.Fatalf("got %+v", creds)
+	}
+	if len(*calls) != 2 {
+		t.Fatalf("calls=%v, want discovery then token lookup", *calls)
+	}
+}
+
+func TestKeychainSourceDiscoversAHexFormAccount(t *testing.T) {
+	clearBitbucketUsernameEnv(t)
+	run, _ := scriptedSecurity(t, keychainAttrs(`"acct"<blob>=0x61636D652D75736572  "acme-user"`), nil, "tok-123", nil)
+	creds, err := KeychainCredentialSource{Service: "ao-bitbucket", run: run}.Credentials(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if creds.Username != "acme-user" || creds.Token != "tok-123" {
+		t.Fatalf("got %+v", creds)
+	}
+}
+
+func TestKeychainSourceKeepsUsingTheEnvUsernameWhenSet(t *testing.T) {
+	clearBitbucketUsernameEnv(t)
+	t.Setenv("BITBUCKET_USERNAME", "acme-user")
+	var calls [][]string
+	src := KeychainCredentialSource{Service: "ao-bitbucket", run: func(_ context.Context, name string, args ...string) ([]byte, error) {
+		calls = append(calls, append([]string{name}, args...))
+		return []byte("tok-123\n"), nil
 	}}
-	if _, err := noUser.Credentials(context.Background()); !errors.Is(err, ErrNoCredentials) || called {
-		t.Fatalf("no username: err=%v called=%v, want ErrNoCredentials without keychain call", err, called)
+	creds, err := src.Credentials(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{"security", "find-generic-password", "-s", "ao-bitbucket", "-a", "acme-user", "-w"}}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("calls=%v, want %v", calls, want)
+	}
+	if creds.Username != "acme-user" || creds.Token != "tok-123" {
+		t.Fatalf("got %+v", creds)
+	}
+}
+
+func TestKeychainSourceDiscoveryFailuresSkipTheSource(t *testing.T) {
+	cases := []struct {
+		name     string
+		attrs    []byte
+		attrsErr error
+		token    string
+		tokenErr error
+	}{
+		{name: "item missing", attrsErr: errors.New("item not found")},
+		{name: "acct null", attrs: keychainAttrs(`"acct"<blob>=<NULL>`), token: "tok-123"},
+		{name: "acct empty", attrs: keychainAttrs(`"acct"<blob>=""`), token: "tok-123"},
+		{name: "hex without text", attrs: keychainAttrs(`"acct"<blob>=0x61636D65`), token: "tok-123"},
+		{name: "no acct line", attrs: keychainAttrs(`"cdat"<timedate>=0x32303236`), token: "tok-123"},
+		{name: "empty token", attrs: keychainAttrs(`"acct"<blob>="acme-user"`), token: " \n"},
+		{name: "token lookup denied", attrs: keychainAttrs(`"acct"<blob>="acme-user"`), tokenErr: errors.New("denied")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearBitbucketUsernameEnv(t)
+			run, _ := scriptedSecurity(t, tc.attrs, tc.attrsErr, tc.token, tc.tokenErr)
+			_, err := KeychainCredentialSource{Service: "ao-bitbucket", run: run}.Credentials(context.Background())
+			if !errors.Is(err, ErrNoCredentials) {
+				t.Fatalf("err=%v, want ErrNoCredentials", err)
+			}
+		})
 	}
 }
 
