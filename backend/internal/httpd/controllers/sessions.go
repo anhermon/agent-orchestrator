@@ -3276,6 +3276,23 @@ func parseSessionListFilter(r *http.Request) (sessionsvc.ListFilter, error) {
 	return filter, nil
 }
 
+// scmUnavailableMessage appends the wrapped cause to the SCM unavailable
+// message so callers can tell a missing provider from a network failure.
+func scmUnavailableMessage(err error) string {
+	const base = "SCM unavailable"
+	const maxCause = 300
+	cause := strings.TrimPrefix(err.Error(), sessionsvc.ErrSCMUnavailable.Error())
+	cause = strings.TrimPrefix(cause, ":")
+	cause = strings.Join(strings.Fields(cause), " ")
+	if cause == "" {
+		return base
+	}
+	if runes := []rune(cause); len(runes) > maxCause {
+		cause = string(runes[:maxCause]) + "..."
+	}
+	return base + ": " + cause
+}
+
 func writeSessionPRError(w http.ResponseWriter, r *http.Request, err error) {
 	var claimed ports.PRClaimedByActiveSessionError
 	switch {
@@ -3294,7 +3311,7 @@ func writeSessionPRError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, sessionsvc.ErrProjectMismatch):
 		envelope.WriteAPIError(w, r, http.StatusUnprocessableEntity, "unprocessable", "PR_PROJECT_MISMATCH", "PR repository must match the project origin, its explicit canonicalRepoURL, or a registered workspace child origin. For workspace projects, check the registered repositories with ao project get <project-id> --json and pass the child's full PR/MR URL. canonicalRepoURL requires a valid root origin and is not a child-repository allowlist. For single-repo forks, configure the upstream HTTPS repository URL with ao project set-config <project-id> --canonical-repo-url <url> (replaces config; preserve existing fields with --config-json). Git remotes alone do not grant trust.", nil)
 	case errors.Is(err, sessionsvc.ErrSCMUnavailable):
-		envelope.WriteAPIError(w, r, http.StatusServiceUnavailable, "unavailable", "SCM_UNAVAILABLE", "SCM unavailable", nil)
+		envelope.WriteAPIError(w, r, http.StatusServiceUnavailable, "unavailable", "SCM_UNAVAILABLE", scmUnavailableMessage(err), nil)
 	default:
 		envelope.WriteError(w, r, err)
 	}
