@@ -215,7 +215,10 @@ func TestDeleteExpiredKeepsArtifactsOfTheSessionsItDeletes(t *testing.T) {
 	f := newKeptFixture(t)
 	withFiles := f.archivedSession(t, "Report", "report.md")
 	without := f.archivedSession(t, "Nothing")
-	f.svc.clock = func() time.Time { return f.now.AddDate(0, 0, 60) }
+	// The store stamps terminated_at with the real clock, so the retention
+	// clock has to be relative to it, not to the fixture's fixed date.
+	realNow := time.Now().UTC()
+	f.svc.clock = func() time.Time { return realNow.AddDate(0, 0, 60) }
 
 	if err := f.svc.DeleteExpired(ctx, 30); err != nil {
 		t.Fatalf("DeleteExpired: %v", err)
@@ -228,6 +231,38 @@ func TestDeleteExpiredKeepsArtifactsOfTheSessionsItDeletes(t *testing.T) {
 	sets, err := f.svc.ListKeptArtifacts(ctx)
 	if err != nil || len(sets) != 1 || sets[0].SessionID != withFiles {
 		t.Fatalf("kept sets = %+v, %v; want %s's", sets, err, withFiles)
+	}
+}
+
+// The retention clock decides expiry: ten days after archiving is inside a
+// 30 day window, sixty days after is outside it.
+func TestDeleteExpiredRespectsTheRetentionClock(t *testing.T) {
+	ctx := context.Background()
+	f := newKeptFixture(t)
+	first := f.archivedSession(t, "Report", "report.md")
+	second := f.archivedSession(t, "Nothing")
+	ids := []domain.SessionID{first, second}
+	// The store stamps terminated_at with the real clock.
+	realNow := time.Now().UTC()
+
+	f.svc.clock = func() time.Time { return realNow.AddDate(0, 0, 10) }
+	if err := f.svc.DeleteExpired(ctx, 30); err != nil {
+		t.Fatalf("DeleteExpired at +10 days: %v", err)
+	}
+	for _, id := range ids {
+		if _, found, _ := f.store.GetSession(ctx, id); !found {
+			t.Fatalf("session %s deleted before its retention window ended", id)
+		}
+	}
+
+	f.svc.clock = func() time.Time { return realNow.AddDate(0, 0, 60) }
+	if err := f.svc.DeleteExpired(ctx, 30); err != nil {
+		t.Fatalf("DeleteExpired at +60 days: %v", err)
+	}
+	for _, id := range ids {
+		if _, found, _ := f.store.GetSession(ctx, id); found {
+			t.Fatalf("session %s not deleted after its retention window ended", id)
+		}
 	}
 }
 
