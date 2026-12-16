@@ -128,7 +128,7 @@ func (s *Service) ClaimPR(ctx context.Context, id domain.SessionID, ref string, 
 		return ClaimPRResult{}, err
 	}
 	if s.scm == nil || s.prClaimer == nil {
-		return ClaimPRResult{}, ErrSCMUnavailable
+		return ClaimPRResult{}, errors.Errorf("%w: no SCM provider is configured", ErrSCMUnavailable)
 	}
 	repo, err := scmRepoForClaim(prURL)
 	if err != nil {

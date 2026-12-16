@@ -5826,6 +5826,34 @@ func TestSessionsAPI_ClaimPRErrors(t *testing.T) {
 	}
 }
 
+func TestSessionsAPI_ClaimPRSCMUnavailableMessage(t *testing.T) {
+	const cause = "bitbucket provider is not configured (check that its credentials are set for the daemon)"
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"with cause", fmt.Errorf("%w: %s", sessionsvc.ErrSCMUnavailable, cause), "SCM unavailable: " + cause},
+		{"bare", sessionsvc.ErrSCMUnavailable, "SCM unavailable"},
+		{"multiline cause", fmt.Errorf("%w: first\nsecond  ", sessionsvc.ErrSCMUnavailable), "SCM unavailable: first second"},
+		{"long cause", fmt.Errorf("%w: %s", sessionsvc.ErrSCMUnavailable, strings.Repeat("x", 400)), "SCM unavailable: " + strings.Repeat("x", 300) + "..."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newFakeSessionService()
+			svc.claimErr = tc.err
+			srv := newSessionTestServer(t, svc)
+			body, status, _ := doRequest(t, srv, "POST", "/api/v1/sessions/ao-1/pr/claim", `{"pr":"142"}`)
+			assertErrorCode(t, body, status, http.StatusServiceUnavailable, "SCM_UNAVAILABLE")
+			var got errorBody
+			mustJSON(t, body, &got)
+			if got.Message != tc.want {
+				t.Fatalf("message=%q want %q (body=%s)", got.Message, tc.want, body)
+			}
+		})
+	}
+}
+
 func TestSessionsAPI_SendCarriesCooperativeSenderWithoutHumanAuthorship(t *testing.T) {
 	svc := newFakeSessionService()
 	srv := newSessionTestServer(t, svc)
